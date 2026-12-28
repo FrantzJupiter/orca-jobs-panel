@@ -514,8 +514,10 @@ export function readRun(
   const files = stepFiles(path)
   const planPath = join(path, PLAN)
   const plan = existsSync(planPath) ? nonEmpty(readFileSync(planPath, 'utf8')).map(stepName) : []
-  if (files.length === 0 && plan.length === 0) return undefined
   const summaryPath = join(path, SUMMARY)
+  // One loose log among other files is a scratch folder, not a run.
+  const declared = plan.length > 0 || outside !== undefined || existsSync(summaryPath) || existsSync(join(path, META))
+  if (plan.length === 0 && files.length < (declared ? 1 : 2)) return undefined
   const summary = existsSync(summaryPath)
     ? { text: tailOf(summaryPath), modifiedAt: statSync(summaryPath).mtimeMs }
     : outside

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.5 - 2026-12-28
+
+- Running jobs and conversations are ordered by start time, so they stop swapping places.
+- A folder with a single loose log and no plan, summary or `meta.json` is no longer listed as a run.
+- Counts and conversation actions sit above the title, and a job's state and controls above the job.
+- The conversation header shows the agent's icon and name.
+
 ## 0.10.4 - 2026-12-28
 
 - Jobs inside a conversation no longer repeat the agent and project shown in its header.

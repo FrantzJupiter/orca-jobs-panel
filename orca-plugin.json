@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "jobs-panel",
   "name": "Jobs",
-  "version": "0.10.4",
+  "version": "0.10.5",
   "description": "Track long commands from agents and local logs. See progress, recent output and exit status in Orca’s sidebar.",
   "repository": "https://github.com/FrantzJupiter/orca-jobs-panel",
   "license": "MIT",

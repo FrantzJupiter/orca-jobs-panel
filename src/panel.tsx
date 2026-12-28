@@ -389,9 +389,23 @@ function jobOrigin(job: Job) {
   return { agent, metadata, headed }
 }
 
-function JobIdentity({ job, mark, tone, expanded }: { job: Job; mark: string; tone?: Tone; expanded: boolean }) {
-  const { agent, metadata, headed } = jobOrigin(job)
+/** The agent's icon and name, then what is muted beside it. */
+function AgentLine({ job, detail }: { job: Job; detail?: string }) {
+  const { agent } = jobOrigin(job)
   const icon = job.session?.agent === 'codex' && env.theme.colorScheme === 'light' ? 'assets/codex-light.png' : agent.icon
+  return (
+    <Row gap="xs">
+      <Box direction="row" gap="xs" shrink={false}>
+        <Box width={17} height={17} shrink={false}><Image src={icon} alt="" size="full" /></Box>
+        <Text size="xs" weight="medium">{agent.name}</Text>
+      </Box>
+      {detail ? <Text size="xs" muted truncate>· {detail}</Text> : null}
+    </Row>
+  )
+}
+
+function JobIdentity({ job, mark, tone, expanded }: { job: Job; mark: string; tone?: Tone; expanded: boolean }) {
+  const { metadata, headed } = jobOrigin(job)
   return (
     <Box grow minWidth={0} gap="none">
       <Row gap="xs">
@@ -400,15 +414,7 @@ function JobIdentity({ job, mark, tone, expanded }: { job: Job; mark: string; to
       </Row>
       {headed ? (
         metadata ? <Text size="xs" muted truncate>{metadata}</Text> : null
-      ) : (
-        <Row gap="xs">
-          <Box direction="row" gap="xs" shrink={false}>
-            <Box width={17} height={17} shrink={false}><Image src={icon} alt="" size="full" /></Box>
-            <Text size="xs" weight="medium">{agent.name}</Text>
-          </Box>
-          {metadata ? <Text size="xs" muted truncate>· {metadata}</Text> : null}
-        </Row>
-      )}
+      ) : <AgentLine job={job} detail={metadata} />}
     </Box>
   )
 }
@@ -481,26 +487,28 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
   const tone = failing ? 'danger' : alert || waiting || job.estimate?.overdue ? 'warning' : 'accent'
   const tooltip = [title(job), job.session?.title, job.estimate?.basis, alert || job.lastLine].filter(Boolean).join(' · ')
   return (
-    <JobFrame tone={tone} active>
-      <Row gap="xs">
-        <JobIdentity job={job} mark={waiting ? '◷' : '▶'} tone={tone} expanded={isOpen} />
-        <Box shrink={false} align="end" gap="none">
+    <Box gap="none">
+      <Box direction="row" justify="between" align="center" gap="xs" paddingX="sm">
+        <Row gap="xs">
           <Text size="xs" tone={tone} weight="medium">{waiting ? t('Em espera') : t('Rodando')}</Text>
           <Text size="xs" muted><RelativeTime at={job.startedAt} format="duration" /></Text>
-        </Box>
+        </Row>
         <Box direction="row" gap="none" shrink={false}>
           {job.pid !== undefined && (!compact || isOpen) ? (
             <IconButton icon="stop" label={t('Parar')} tooltip={t('Parar')} size="xs" tone="danger" onPress={() => set(confirming, job.path)} />
           ) : null}
           <IconButton icon={isOpen ? 'collapse' : 'expand'} label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: title(job) })} tooltip={tooltip} size="xs" onPress={() => toggle(job.path, !isOpen)} />
         </Box>
-      </Row>
-      <RunningProgress job={job} now={now} />
-      <JobResult job={job} text={counted} expanded={isOpen} />
-      {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
-      <StopControl job={job} />
-      {isOpen ? <Details job={job} now={now} /> : null}
-    </JobFrame>
+      </Box>
+      <JobFrame tone={tone} active>
+        <JobIdentity job={job} mark={waiting ? '◷' : '▶'} tone={tone} expanded={isOpen} />
+        <RunningProgress job={job} now={now} />
+        <JobResult job={job} text={counted} expanded={isOpen} />
+        {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
+        <StopControl job={job} />
+        {isOpen ? <Details job={job} now={now} /> : null}
+      </JobFrame>
+    </Box>
   )
 }
 
@@ -595,7 +603,8 @@ function conversations(list: Job[]): Group[] {
     groups.set(id, group)
   }
   const active = (group: Group) => Number(group.jobs.some((job) => job.status === 'running'))
-  const newest = (group: Group) => Math.max(...group.jobs.map((job) => job.modifiedAt))
+  // By start, which never changes: by the last write, running jobs swapped places on every line.
+  const newest = (group: Group) => Math.max(...group.jobs.map((job) => job.startedAt))
   return [...groups.values()].sort((a, b) => active(b) - active(a) || newest(b) - newest(a))
 }
 
@@ -610,19 +619,35 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
     else if (job.status === 'failed') failed.push(job)
     else finished.push(job)
   }
+  running.sort((a, b) => b.startedAt - a.startedAt || a.path.localeCompare(b.path))
+  waiting.sort((a, b) => b.startedAt - a.startedAt || a.path.localeCompare(b.path))
   const additionalCount = failed.length + finished.length
   const isExpanded = read(expanded).includes(group.id)
   const isNamed = read(named).includes(group.id)
+  const agentJob = list.find((job) => job.session?.agent)
   const toggleJobs = () => set(expanded, isExpanded ? read(expanded).filter((id) => id !== group.id) : [...read(expanded), group.id])
   return (
     <Box gap="xs">
-      <Box direction="row" justify="between" align="center" gap="sm" paddingX="sm" paddingY="xs" radius="sm" background="muted">
-        <Box gap="none" minWidth={0} grow>
+      <Box gap="none">
+        <Box direction="row" justify="between" align="center" gap="xs" paddingX="sm">
+          <Counts list={list} brief />
+          <Box direction="row" gap="none" shrink={false}>
+            {!browsingHistory && (failed.length > 0 || finished.length > 0) ? (
+              <IconButton icon="delete" label={t('Limpar {title}', { title: group.title })} tooltip={t('Limpar os terminados desta conversa')} size="xs" onPress={() => void clear(list)} />
+            ) : null}
+            {additionalCount > 0 ? (
+              <IconButton icon={isExpanded ? 'collapse' : 'expand'} label={t(isExpanded ? 'Fechar {title}' : 'Abrir {title}', { title: group.title })} tooltip={t(isExpanded ? 'Fechar' : 'Abrir')} size="xs" onPress={toggleJobs} />
+            ) : null}
+          </Box>
+        </Box>
+        <Box gap="none" paddingX="sm" paddingY="xs" radius="sm" background="muted">
           <Text weight="semibold" truncate={!isNamed}>
             {group.title}
           </Text>
           <Box direction="row" align="center" gap="xs" minWidth={0}>
-            {group.from ? (
+            {agentJob ? (
+              <AgentLine job={agentJob} detail={agentJob.session?.label.split(' · ')[1]} />
+            ) : group.from ? (
               <Text size="xs" muted truncate>
                 {group.from}
               </Text>
@@ -639,17 +664,6 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
               </Box>
             ) : null}
           </Box>
-        </Box>
-        <Box shrink={false}>
-          <Row gap="none">
-            <Counts list={list} brief />
-            {!browsingHistory && (failed.length > 0 || finished.length > 0) ? (
-              <IconButton icon="delete" label={t('Limpar {title}', { title: group.title })} tooltip={t('Limpar os terminados desta conversa')} size="xs" onPress={() => void clear(list)} />
-            ) : null}
-            {additionalCount > 0 ? (
-              <IconButton icon={isExpanded ? 'collapse' : 'expand'} label={t(isExpanded ? 'Fechar {title}' : 'Abrir {title}', { title: group.title })} tooltip={t(isExpanded ? 'Fechar' : 'Abrir')} size="xs" onPress={toggleJobs} />
-            ) : null}
-          </Row>
         </Box>
       </Box>
       {running.map((job) => <RunningCard job={job} now={now} />)}
