@@ -603,7 +603,7 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
     else if (job.status === 'failed') failed.push(job)
     else finished.push(job)
   }
-  const additionalCount = waiting.length + failed.length + finished.length
+  const additionalCount = failed.length + finished.length
   const isExpanded = read(expanded).includes(group.id)
   const isNamed = read(named).includes(group.id)
   const toggleJobs = () => set(expanded, isExpanded ? read(expanded).filter((id) => id !== group.id) : [...read(expanded), group.id])
@@ -646,6 +646,7 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
         </Box>
       </Box>
       {running.map((job) => <RunningCard job={job} now={now} />)}
+      {waiting.map((job) => <JobRow job={job} now={now} />)}
       {additionalCount > 0 ? (
         <Box direction="row" paddingX="xs">
           <Button size="xs" variant="ghost" onPress={toggleJobs}>
@@ -655,7 +656,7 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
       ) : null}
       {isExpanded && additionalCount > 0 ? (
         <Box paddingY="xs" gap="xs">
-          {[...waiting, ...failed, ...finished].map((job, index) => (
+          {[...failed, ...finished].map((job, index) => (
             <Stack gap="xs">
               {index > 0 ? <Separator /> : null}
               <JobRow job={job} now={now} />

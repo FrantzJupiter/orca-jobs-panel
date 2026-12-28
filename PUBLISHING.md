@@ -3,11 +3,11 @@
 Jobs tracks long commands from logs, local Linux processes, and supported agent transcripts. It
 shows progress, recent output and exit status in the sidebar. Publish it as a community plugin.
 
-## Release 0.10.1
+## Release 0.10.2
 
 Jobs tracks local jobs by conversation, searches the full retained history, shows progress
 and recent output, and clears completed jobs from the panel in one step. Conversations start
-collapsed with active jobs visible. **Show more jobs** reveals the remaining jobs in a conversation.
+collapsed with running jobs, waits and lookups visible. **Show more jobs** reveals the ended ones.
 Automatic log cleanup is off on a fresh install.
 The README describes the trusted worker, the files it reads, the platform differences and how
 to enable a cleanup script explicitly.

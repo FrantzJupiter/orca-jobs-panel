@@ -11,7 +11,7 @@ for **Jobs** by **frantzjupiter**. You can also install the tagged release direc
 On Linux, use `orca-ide` outside an Orca terminal.
 
 ```sh
-orca plugin install FrantzJupiter/orca-jobs-panel@v0.10.1
+orca plugin install FrantzJupiter/orca-jobs-panel@v0.10.2
 ```
 
 Review the requested access when Orca prompts you, then open **Jobs** in the right sidebar.
@@ -69,8 +69,8 @@ their whole duration when the steps are not known. Logs that each run overwrites
 ## Sessions, processes and `jobrun`
 
 The panel lists jobs by the conversation that started them, with active conversations first.
-Running jobs show progress even when their conversation is collapsed. **Show more jobs** reveals
-completed jobs, waits, and lookups for that conversation. Running jobs use the accent colour,
+Running jobs, waits, and lookups stay visible even when their conversation is collapsed. **Show more
+jobs** reveals the ones that ended. Running jobs use the accent colour,
 passed jobs are green, failed jobs are red, and waiting or stalled jobs are amber. Each state
 has a mark beside it. The arrow on a job opens its command, project, exit code, steps and output.
 
