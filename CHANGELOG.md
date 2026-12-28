@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.6 - 2026-12-28
+
+- Conversations and jobs light up under the pointer, and pressing one opens or closes it.
+- The totals at the top are now the filter, replacing the tabs that overflowed a narrow sidebar.
+- A running job says how long ago it started, such as "Started 4 min ago".
+- Jobs outside an agent show their icon in the header.
+- A job that ends stays in sight for a moment, tinted by its result, before it folds. Conversations open
+  and close in a short cascade, and the progress bar moves smoothly.
+
 ## 0.10.5 - 2026-12-28
 
 - Running jobs and conversations are ordered by start time, so they stop swapping places.

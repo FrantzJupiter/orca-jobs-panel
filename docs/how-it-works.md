@@ -88,7 +88,7 @@ the exit code and failure reason when available. Codex rollouts are read from `C
 Use **All conversations** to see recent jobs across agents, or **This conversation** to pick
 a conversation. With only one conversation in history, Jobs selects it automatically.
 Both views can search all retained runs by job name, command, project, agent, or failure
-reason. Search also looks at the last output line. Results are paginated, and the status tabs
+reason. Search also looks at the last output line. Results are paginated, and the totals at the top
 filter the matches before paging. The panel reads full output when you open a job.
 
 The retained history includes runs in watched log folders and recent process jobs that Jobs

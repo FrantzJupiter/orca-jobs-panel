@@ -25,7 +25,7 @@ Jobs requires Orca 1.4.274 or later. In **Settings → Plugins**, search the com
 **Jobs** by **frantzjupiter**, or install from GitHub (use `orca-ide` outside an Orca terminal on Linux):
 
 ```sh
-orca plugin install FrantzJupiter/orca-jobs-panel@v0.10.5
+orca plugin install FrantzJupiter/orca-jobs-panel@v0.10.6
 ```
 
 Review the requested access, then open **Jobs** in the right sidebar.

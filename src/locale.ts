@@ -29,6 +29,7 @@ const EN = {
   'Parou de emitir saída': 'Stopped writing output',
   Encerrado: 'Ended',
   'Em espera': 'Waiting',
+  Iniciou: 'Started',
   'Lendo os jobs': 'Loading jobs',
   'Limpar terminados': 'Clear completed',
   'Limpar todos os terminados': 'Clear completed jobs in all conversations',

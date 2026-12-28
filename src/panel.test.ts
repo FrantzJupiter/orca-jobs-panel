@@ -79,3 +79,56 @@ test('keeps the active job visible while other jobs start collapsed in each conv
     await ui.unmount()
   }
 })
+
+test('pressing a conversation opens it, and the totals filter the list', async () => {
+  // Left out rather than undefined: the host accepts only JSON.
+  const { session: _, ...outside } = finished('Backup noturno', alpha)
+  const jobs: Job[] = [
+    outside,
+    { ...finished('Completed registration spec', beta), status: 'passed' }
+  ]
+  const ui = await mount(panel, { locale: 'pt-BR', host: mockHost({ requests: {
+    'jobs.locale': { ok: true },
+    'jobs.list': { jobs, dirs: ['/logs'], readAt: now, finishedCount: 2 }
+  } }) })
+  try {
+    assert.ok(ui.find({ text: 'Terminal, rotina ou aplicativo' }))
+    assert.equal(ui.find({ text: 'Completed registration spec' }), null)
+    // The four totals come first, then the conversations, newest start first.
+    const item = (index: number) => {
+      const found = ui.findAll({ type: 'ListItem' })[index]
+      assert.ok(found)
+      return found
+    }
+    const headers = ui.findAll({ type: 'List' }).map((list) => list.props.label)
+    await ui.press(item(headers.indexOf('Cadastro')))
+    assert.ok(ui.find({ text: 'Completed registration spec' }))
+    await ui.press(item(headers.indexOf('Filtro: Falhas')))
+    assert.equal(ui.find({ text: 'Completed registration spec' }), null)
+    assert.ok(ui.find({ text: 'Fora de um agente' }))
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('a job that ends stays in sight before it folds', async () => {
+  const done = { ...finished('Compiling app', alpha), status: 'passed' } satisfies Job
+  let jobs: Job[] = [{ ...done, status: 'running' }, finished('Failed checkout spec', alpha)]
+  const ui = await mount(panel, { locale: 'en-US', host: mockHost({ requests: {
+    'jobs.locale': { ok: true },
+    'jobs.list': () => ({ jobs, dirs: ['/logs'], readAt: now, finishedCount: 1 })
+  } }) })
+  try {
+    jobs = [done, finished('Failed checkout spec', alpha)]
+    await ui.press({ label: 'Refresh' })
+    assert.ok(ui.find({ text: 'Compiling app' }))
+    assert.equal(ui.find({ text: 'Failed checkout spec' }), null)
+    assert.ok(ui.findAll({ type: 'Box' }).some((box) => box.props.background === 'success'))
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally {
+    await ui.unmount()
+  }
+})

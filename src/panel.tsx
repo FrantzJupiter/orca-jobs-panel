@@ -13,7 +13,10 @@ import {
   Image,
   Input,
   KeyValue,
+  List,
+  ListItem,
   plugin,
+  Progress,
   read,
   RelativeTime,
   Row,
@@ -22,8 +25,6 @@ import {
   Skeleton,
   Spinner,
   Stack,
-  Tab,
-  Tabs,
   Text,
   type OrcaNode,
   type PanelContext,
@@ -57,6 +58,11 @@ const notice = atom<string | null>(null)
 /** Conversations whose additional jobs the user opened in this panel. */
 const expanded = atom<string[]>([])
 
+/** How many additional jobs a conversation shows while it opens or closes, by id. */
+const revealed = atom<Record<string, number>>({})
+/** Jobs that just ended, by key: tinted by their result, then plain, then folded with the rest. */
+const endings = atom<Record<string, 'tinted' | 'plain'>>({})
+
 /** Conversations whose whole name is shown, by id. */
 const named = atom<string[]>([])
 
@@ -71,6 +77,12 @@ const SLOW_FACTOR = 2
 const RETRIES = 3
 const RETRY_MS = 1_500
 const SEARCH_DELAY_MS = 180
+/** Opening and closing show one more or one less job at a time, for the first few; the rest go at once. */
+const CASCADE_ROWS = 6
+const CASCADE_MS = 30
+/** How long a job that ended stays in sight, tinted and then plain, before it folds. */
+const TINTED_MS = 4_000
+const PLAIN_MS = 700
 /** Group of the jobs no agent could be tied to: logs without a meta.json, or commands run by hand. */
 const t = (key: Message, values?: Record<string, string | number>) => translate(env.locale, key, values)
 const whenLocal = (at: number, now: number) => when(at, now, env.locale)
@@ -78,6 +90,57 @@ const agoLocal = (at: number, now: number) => ago(at, now, env.locale)
 const clockLocal = (at: number) => clock(at, env.locale)
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// One timer per thing in motion; a new one for the same thing replaces it, and leaving the panel stops all.
+const motion = new Map<string, ReturnType<typeof setTimeout>>()
+
+function later(id: string, ms: number, step: () => void): void {
+  clearTimeout(motion.get(id))
+  motion.set(id, setTimeout(() => {
+    motion.delete(id)
+    step()
+  }, ms))
+}
+
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).filter(([name]) => name !== key))
+}
+
+/** Opens or closes a conversation's additional jobs as a short cascade. */
+function toggleConversation(id: string, total: number): void {
+  const opening = !read(expanded).includes(id)
+  set(expanded, opening ? [...read(expanded), id] : read(expanded).filter((other) => other !== id))
+  const rows = Math.min(total, CASCADE_ROWS)
+  const step = (shown: number) => {
+    if (opening ? shown >= rows : shown <= 0) {
+      set(revealed, without(read(revealed), id))
+      return
+    }
+    set(revealed, { ...read(revealed), [id]: shown })
+    later(`cascade:${id}`, CASCADE_MS, () => step(shown + (opening ? 1 : -1)))
+  }
+  clearTimeout(motion.get(`cascade:${id}`))
+  // A press midway turns back from where it was.
+  const from = Math.min(read(revealed)[id] ?? (opening ? 0 : rows), rows)
+  step(from + (opening ? 1 : -1))
+}
+
+/** Keeps the jobs that ended since the last read in sight for a moment. */
+function markEndings(before: Job[], after: Job[]): void {
+  const running = new Set(before.flatMap((job) => job.status === 'running' && job.key ? [job.key] : []))
+  for (const { key, status } of after) {
+    if (!key || status === 'running' || !running.has(key)) continue
+    set(endings, { ...read(endings), [key]: 'tinted' })
+    later(`ending:${key}`, TINTED_MS, () => {
+      set(endings, { ...read(endings), [key]: 'plain' })
+      later(`ending:${key}`, PLAIN_MS, () => set(endings, without(read(endings), key)))
+    })
+  }
+}
+
+function endingOf(job: Job): 'tinted' | 'plain' | undefined {
+  return job.status === 'running' || !job.key ? undefined : read(endings)[job.key]
+}
 
 function selectedStatus(): JobFilter {
   const value = read(tab)
@@ -126,6 +189,7 @@ async function refresh(): Promise<void> {
       const history = request ? await plugin.request('jobs.history', request) : null
       const answer = history ?? await plugin.request('jobs.list')
       if (!current()) return
+      markEndings(read(listing)?.answer.jobs ?? [], answer.jobs)
       set(listing, { answer, history, key })
       set(error, null)
       const path = read(open)
@@ -208,6 +272,8 @@ export function setup(ctx: PanelContext): () => void {
   void refresh()
   return () => {
     clearTimeout(searchTimer)
+    for (const timer of motion.values()) clearTimeout(timer)
+    motion.clear()
     reading++
   }
 }
@@ -376,54 +442,65 @@ function jobOrigin(job: Job) {
   const kind = job.session?.agent
   const style = AGENTS[kind ?? 'local']
   const agent = { ...style, name: job.session?.provider ?? (style.name === 'Agente' || style.name === 'Local' ? t(style.name) : style.name) }
-  const conversationProject = job.session?.label.split(' · ')[1]
-  // A conversation's header already names its agent and project.
-  const headed = Boolean(kind)
-  const project = headed && job.where === conversationProject ? undefined : job.where ?? (headed ? undefined : conversationProject)
+  // The conversation's header already names the agent and its project.
+  const project = job.where === job.session?.label.split(' · ')[1] ? undefined : job.where
   const work = localizedWork(job)
   const metadata = [
     project,
     work === title(job) || work === t('Comando') ? undefined : work,
     job.helper ? `via ${job.helper}` : undefined
   ].filter(Boolean).join(' · ')
-  return { agent, metadata, headed }
+  return { agent, metadata }
 }
 
 /** The agent's icon and name, then what is muted beside it. */
-function AgentLine({ job, detail }: { job: Job; detail?: string }) {
+function AgentLine({ job, name, detail }: { job: Job; name?: string; detail?: string }) {
   const { agent } = jobOrigin(job)
   const icon = job.session?.agent === 'codex' && env.theme.colorScheme === 'light' ? 'assets/codex-light.png' : agent.icon
   return (
     <Row gap="xs">
-      <Box direction="row" gap="xs" shrink={false}>
-        <Box width={17} height={17} shrink={false}><Image src={icon} alt="" size="full" /></Box>
-        <Text size="xs" weight="medium">{agent.name}</Text>
-      </Box>
+      <Box width={17} height={17} shrink={false}><Image src={icon} alt="" size="full" /></Box>
+      <Text size="xs" weight="medium" truncate>{name ?? agent.name}</Text>
       {detail ? <Text size="xs" muted truncate>· {detail}</Text> : null}
     </Row>
   )
 }
 
+/** A filled block. The light theme's fill is also its hover colour, so there it is outlined instead. */
+function Surface({ children }: { children: OrcaNode }) {
+  const light = env.theme.colorScheme === 'light'
+  return <Box radius="md" background={light ? 'card' : 'muted'} border={light}>{children}</Box>
+}
+
+/** A block that lights up under the pointer and answers a press anywhere on it; it cannot hold controls. */
+function Pressable({ label, current, onPress, children }: { label: string; current?: boolean; onPress?: () => void; children: OrcaNode }) {
+  return (
+    <List label={label}>
+      <ListItem current={current} onPress={onPress}>
+        <Box gap="xs">{children}</Box>
+      </ListItem>
+    </List>
+  )
+}
+
 function JobIdentity({ job, mark, tone, expanded }: { job: Job; mark: string; tone?: Tone; expanded: boolean }) {
-  const { metadata, headed } = jobOrigin(job)
+  const { metadata } = jobOrigin(job)
   return (
     <Box grow minWidth={0} gap="none">
       <Row gap="xs">
         <StatusMark mark={mark} tone={tone} />
         <Text size="sm" weight="semibold" truncate={!expanded}>{title(job)}</Text>
       </Row>
-      {headed ? (
-        metadata ? <Text size="xs" muted truncate>{metadata}</Text> : null
-      ) : <AgentLine job={job} detail={metadata} />}
+      {metadata ? <Text size="xs" muted truncate>{metadata}</Text> : null}
     </Box>
   )
 }
 
-function JobFrame({ tone, active, children }: { tone?: Tone; active: boolean; children: OrcaNode }) {
+function JobFrame({ tone, active, tinted = false, children }: { tone?: Tone; active: boolean; tinted?: boolean; children: OrcaNode }) {
   return (
-    <Box direction="row" align="stretch" gap="sm" background={active ? 'card' : undefined} radius="sm">
+    <Box direction="row" align="stretch" gap="xs" background={tinted && tone ? tone : active ? 'card' : undefined} radius="md">
       <Box width={2} shrink={false} border={tone ?? true} background={tone ?? 'muted'} />
-      <Box gap="xs" paddingY="xs" grow minWidth={0}>{children}</Box>
+      <Box gap="xs" grow minWidth={0}>{children}</Box>
     </Box>
   )
 }
@@ -465,13 +542,7 @@ function RunningProgress({ job, now }: { job: Job; now: number }) {
         </Row>
         {remaining ? <Text size="xs" muted={!estimate?.overdue} tone={estimate?.overdue ? 'warning' : undefined}>{remaining}</Text> : null}
       </Row>
-      <Box direction="row" align="stretch" height={4} radius="full" background="card">
-        {percent !== undefined && percent > 0 ? (
-          <Box width={`${percent}%`} background="accent" radius="full" justify="center">
-            <Box height={2} border="accent" radius="full" />
-          </Box>
-        ) : null}
-      </Box>
+      {percent !== undefined ? <Progress label={status} labelHidden value={percent} /> : null}
       {shown.map((step) => <StepRow step={step} now={now} />)}
       {job.lastLine && job.lastLine !== current?.name ? <Text size="xs" muted truncate>{job.lastLine}</Text> : null}
     </Box>
@@ -490,8 +561,8 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
     <Box gap="none">
       <Box direction="row" justify="between" align="center" gap="xs" paddingX="sm">
         <Row gap="xs">
-          <Text size="xs" tone={tone} weight="medium">{waiting ? t('Em espera') : t('Rodando')}</Text>
-          <Text size="xs" muted><RelativeTime at={job.startedAt} format="duration" /></Text>
+          {waiting ? <Text size="xs" tone={tone} weight="medium">{t('Em espera')}</Text> : null}
+          <Text size="xs" muted>{waiting ? '' : `${t('Iniciou')} `}<RelativeTime at={job.startedAt} /></Text>
         </Row>
         <Box direction="row" gap="none" shrink={false}>
           {job.pid !== undefined && (!compact || isOpen) ? (
@@ -501,10 +572,12 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
         </Box>
       </Box>
       <JobFrame tone={tone} active>
-        <JobIdentity job={job} mark={waiting ? '◷' : '▶'} tone={tone} expanded={isOpen} />
-        <RunningProgress job={job} now={now} />
-        <JobResult job={job} text={counted} expanded={isOpen} />
-        {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
+        <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
+          <JobIdentity job={job} mark={waiting ? '◷' : '▶'} tone={tone} expanded={isOpen} />
+          <RunningProgress job={job} now={now} />
+          <JobResult job={job} text={counted} expanded={isOpen} />
+          {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
+        </Pressable>
         <StopControl job={job} />
         {isOpen ? <Details job={job} now={now} /> : null}
       </JobFrame>
@@ -525,6 +598,7 @@ function JobRow({ job, now }: { job: Job; now: number }) {
   if (job.status === 'running') return <RunningCard job={job} now={now} compact />
 
   const isOpen = read(open) === job.path
+  const ending = endingOf(job)
   const { mark, tone, label } = STATE[job.status]
   const statusLabel = t(label)
   const time = agoLocal(job.modifiedAt, now)
@@ -544,18 +618,24 @@ function JobRow({ job, now }: { job: Job; now: number }) {
   ].filter(Boolean).join(' · ')
 
   return (
-    <JobFrame tone={tone} active={isOpen}>
+    <JobFrame tone={tone} active={isOpen || ending !== undefined} tinted={ending === 'tinted'}>
       <Row gap="xs">
-        <JobIdentity job={job} mark={mark} tone={tone} expanded={isOpen} />
-        <Box shrink={false} align="end" gap="none">
-          <Text size="xs" muted>{time}</Text>
-          <Text size="xs" muted>{elapsed}</Text>
+        <Box grow minWidth={0}>
+          <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
+            <Row gap="xs">
+              <JobIdentity job={job} mark={mark} tone={tone} expanded={isOpen} />
+              <Box shrink={false} align="end" gap="none">
+                <Text size="xs" muted>{time}</Text>
+                <Text size="xs" muted>{elapsed}</Text>
+              </Box>
+            </Row>
+            <JobResult job={job} text={counted} reason={reason} expanded={isOpen} />
+          </Pressable>
         </Box>
         <Box shrink={false}>
           <IconButton icon={isOpen ? 'collapse' : 'expand'} label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: title(job) })} tooltip={summary} size="xs" onPress={() => toggle(job.path, !isOpen)} />
         </Box>
       </Row>
-      <JobResult job={job} text={counted} reason={reason} expanded={isOpen} />
       {isOpen ? <Details job={job} now={now} /> : null}
     </JobFrame>
   )
@@ -602,7 +682,7 @@ function conversations(list: Job[]): Group[] {
     group.jobs.push(job)
     groups.set(id, group)
   }
-  const active = (group: Group) => Number(group.jobs.some((job) => job.status === 'running'))
+  const active = (group: Group) => Number(group.jobs.some((job) => job.status === 'running' || endingOf(job)))
   // By start, which never changes: by the last write, running jobs swapped places on every line.
   const newest = (group: Group) => Math.max(...group.jobs.map((job) => job.startedAt))
   return [...groups.values()].sort((a, b) => active(b) - active(a) || newest(b) - newest(a))
@@ -612,10 +692,12 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
   const { jobs: list } = group
   const running: Job[] = []
   const waiting: Job[] = []
+  const ended: Job[] = []
   const failed: Job[] = []
   const finished: Job[] = []
   for (const job of list) {
     if (job.status === 'running') (isMinor(job.work) ? waiting : running).push(job)
+    else if (endingOf(job)) ended.push(job)
     else if (job.status === 'failed') failed.push(job)
     else finished.push(job)
   }
@@ -625,14 +707,24 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
   const isExpanded = read(expanded).includes(group.id)
   const isNamed = read(named).includes(group.id)
   const agentJob = list.find((job) => job.session?.agent)
-  const toggleJobs = () => set(expanded, isExpanded ? read(expanded).filter((id) => id !== group.id) : [...read(expanded), group.id])
+  const toggleJobs = () => toggleConversation(group.id, additionalCount)
+  const shownCount = read(revealed)[group.id] ?? (isExpanded ? additionalCount : 0)
   return (
     <Box gap="xs">
       <Box gap="none">
         <Box direction="row" justify="between" align="center" gap="xs" paddingX="sm">
           <Counts list={list} brief />
           <Box direction="row" gap="none" shrink={false}>
-            {!browsingHistory && (failed.length > 0 || finished.length > 0) ? (
+            {group.title.length > NAME_FITS ? (
+              <IconButton
+                icon="more"
+                label={t(isNamed ? 'Cortar o nome de {title}' : 'Ver o nome de {title}', { title: group.title })}
+                tooltip={isNamed ? t('Nome em uma linha') : t('Ver nome completo')}
+                size="xs"
+                onPress={() => set(named, isNamed ? read(named).filter((id) => id !== group.id) : [...read(named), group.id])}
+              />
+            ) : null}
+            {!browsingHistory && list.some((job) => job.status !== 'running') ? (
               <IconButton icon="delete" label={t('Limpar {title}', { title: group.title })} tooltip={t('Limpar os terminados desta conversa')} size="xs" onPress={() => void clear(list)} />
             ) : null}
             {additionalCount > 0 ? (
@@ -640,33 +732,19 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
             ) : null}
           </Box>
         </Box>
-        <Box gap="none" paddingX="sm" paddingY="xs" radius="sm" background="muted">
-          <Text weight="semibold" truncate={!isNamed}>
-            {group.title}
-          </Text>
-          <Box direction="row" align="center" gap="xs" minWidth={0}>
-            {agentJob ? (
-              <AgentLine job={agentJob} detail={agentJob.session?.label.split(' · ')[1]} />
-            ) : group.from ? (
-              <Text size="xs" muted truncate>
-                {group.from}
-              </Text>
-            ) : null}
-            {group.title.length > NAME_FITS ? (
-              <Box shrink={false}>
-                <IconButton
-                  icon="more"
-                  label={t(isNamed ? 'Cortar o nome de {title}' : 'Ver o nome de {title}', { title: group.title })}
-                  tooltip={isNamed ? t('Nome em uma linha') : t('Ver nome completo')}
-                  size="xs"
-                  onPress={() => set(named, isNamed ? read(named).filter((id) => id !== group.id) : [...read(named), group.id])}
-                />
-              </Box>
-            ) : null}
-          </Box>
-        </Box>
+        <Surface>
+          <Pressable label={group.title} onPress={additionalCount > 0 ? toggleJobs : undefined}>
+            <Box gap="none">
+              <Text weight="semibold" truncate={!isNamed}>{group.title}</Text>
+              {agentJob ? (
+                <AgentLine job={agentJob} detail={agentJob.session?.label.split(' · ')[1]} />
+              ) : list[0] ? <AgentLine job={list[0]} name={group.from} /> : null}
+            </Box>
+          </Pressable>
+        </Surface>
       </Box>
       {running.map((job) => <RunningCard job={job} now={now} />)}
+      {ended.map((job) => <JobRow job={job} now={now} />)}
       {waiting.map((job) => <JobRow job={job} now={now} />)}
       {additionalCount > 0 ? (
         <Box direction="row" paddingX="xs">
@@ -675,9 +753,9 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
           </Button>
         </Box>
       ) : null}
-      {isExpanded && additionalCount > 0 ? (
+      {shownCount > 0 && additionalCount > 0 ? (
         <Box paddingY="xs" gap="xs">
-          {[...failed, ...finished].map((job, index) => (
+          {[...failed, ...finished].slice(0, shownCount).map((job, index) => (
             <Stack gap="xs">
               {index > 0 ? <Separator /> : null}
               <JobRow job={job} now={now} />
@@ -704,7 +782,7 @@ function Pagination({ page, pages, label, change }: Page & { label: Message; cha
 }
 
 function Body({ filter, list, now, browsingHistory }: { filter: JobFilter; list: Job[]; now: number; browsingHistory: boolean }) {
-  const shown = browsingHistory ? list : list.filter((job) => matchesStatus(job, filter))
+  const shown = browsingHistory ? list : list.filter((job) => matchesStatus(job, filter) || (filter === 'running' && endingOf(job)))
   if (shown.length === 0) {
     return (
       <EmptyState
@@ -784,11 +862,11 @@ export default function Panel() {
   const failures = lastCounts?.failed ?? lastJobs.filter((job) => job.status === 'failed').length
   const totalFinished = state?.answer.finishedCount ?? lastJobs.length - running
   const completed = lastCounts?.completed ?? totalFinished
-  const tabs: [JobFilter, string][] = [
-    ['all', t('Todos')],
-    ['running', running ? `${t('Rodando')} ${running}` : t('Rodando')],
-    ['completed', t('Concluídos')],
-    ['failed', failures ? `${t('Falhas')} ${failures}` : t('Falhas')]
+  const filters: { value: JobFilter; label: string; count: number; tone?: Tone }[] = [
+    { value: 'all', label: t('Todos'), count: running + completed },
+    { value: 'running', label: t('Rodando'), count: running, tone: 'accent' },
+    { value: 'completed', label: t('Concluídos'), count: completed, tone: 'success' },
+    { value: 'failed', label: t('Falhas'), count: failures, tone: failures ? 'danger' : undefined }
   ]
   const setScope = (next: 'all' | 'conversation') => {
     if (next === read(scope)) return
@@ -797,7 +875,7 @@ export default function Panel() {
     set(conversationPage, 0)
     void refresh()
   }
-  const setStatus = (next: string) => {
+  const setStatus = (next: JobFilter) => {
     set(tab, next)
     set(historyPage, 0)
     if (historyRequest()) void refresh()
@@ -812,19 +890,17 @@ export default function Panel() {
             <IconButton icon="delete" label={t('Limpar terminados')} tooltip={t('Limpar todos os terminados')} size="xs" disabled={totalFinished === 0} onPress={() => void clear()} />
           </Row>
         </Row>
-        <Grid columns={3} gap="xs">
-          <Box background="muted" radius="sm" padding="sm" gap="xs">
-            <Text tone="accent" weight="semibold">{running}</Text>
-            <Text size="xs" muted>{t('Rodando')}</Text>
-          </Box>
-          <Box background="muted" radius="sm" padding="sm" gap="xs">
-            <Text tone={failures ? 'danger' : undefined} weight="semibold">{failures}</Text>
-            <Text size="xs" muted>{t('Falhas')}</Text>
-          </Box>
-          <Box background="muted" radius="sm" padding="sm" gap="xs">
-            <Text tone="success" weight="semibold">{completed}</Text>
-            <Text size="xs" muted>{t('Concluídos')}</Text>
-          </Box>
+        <Grid columns={2} gap="xs">
+          {filters.map(({ value, label, count, tone }) => (
+            <Surface>
+              <Pressable label={`${t('Filtro')}: ${label}`} current={selected === value} onPress={() => setStatus(value)}>
+                <Row justify="between" gap="xs">
+                  <Text size="xs" muted={selected !== value} weight={selected === value ? 'semibold' : undefined} truncate>{label}</Text>
+                  <Box shrink={false}><Text size="sm" tone={tone} weight="semibold">{count}</Text></Box>
+                </Row>
+              </Pressable>
+            </Surface>
+          ))}
         </Grid>
       </Box>
       <Box gap="xs">
@@ -848,26 +924,20 @@ export default function Panel() {
           maxLength={240} value={read(query)} onChange={queueSearch} onSubmit={() => void refresh()} />
       </Box>
       <Notices problem={problem} cleanup={state?.answer.cleanupError} />
-      <Tabs label={t('Filtro')} value={selected} onChange={setStatus}>
-        {tabs.map(([value, label]) => (
-          <Tab value={value} label={label}>
-            {selected !== value ? null : current === null ? (
-              problem ? null : <Skeleton shape="block" label={t('Lendo os jobs')} />
-            ) : scoped && !chosen?.selected ? (
-              <EmptyState icon="agent" title={t(chosen?.options.length ? 'Escolher conversa' : 'Nenhuma conversa com jobs')}
-                description={chosen?.options.length ? t('Escolha uma conversa para ver os jobs.') : undefined} />
-            ) : (
-              <Stack gap="sm">
-                <Body filter={value} list={list} now={now} browsingHistory={Boolean(history)} />
-                {history ? <Pagination label="Páginas de jobs" {...history} change={(page) => {
-                  set(historyPage, page)
-                  void refresh()
-                }} /> : null}
-              </Stack>
-            )}
-          </Tab>
-        ))}
-      </Tabs>
+      {current === null ? (
+        problem ? null : <Skeleton shape="block" label={t('Lendo os jobs')} />
+      ) : scoped && !chosen?.selected ? (
+        <EmptyState icon="agent" title={t(chosen?.options.length ? 'Escolher conversa' : 'Nenhuma conversa com jobs')}
+          description={chosen?.options.length ? t('Escolha uma conversa para ver os jobs.') : undefined} />
+      ) : (
+        <Stack gap="sm">
+          <Body filter={selected} list={list} now={now} browsingHistory={Boolean(history)} />
+          {history ? <Pagination label="Páginas de jobs" {...history} change={(page) => {
+            set(historyPage, page)
+            void refresh()
+          }} /> : null}
+        </Stack>
+      )}
     </Stack>
   )
 }
