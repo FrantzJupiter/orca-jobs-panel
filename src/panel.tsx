@@ -376,18 +376,21 @@ function jobOrigin(job: Job) {
   const kind = job.session?.agent
   const style = AGENTS[kind ?? 'local']
   const agent = { ...style, name: job.session?.provider ?? (style.name === 'Agente' || style.name === 'Local' ? t(style.name) : style.name) }
-  const project = job.where ?? job.session?.label.split(' · ')[1]
+  const conversationProject = job.session?.label.split(' · ')[1]
+  // A conversation's header already names its agent and project.
+  const headed = Boolean(kind)
+  const project = headed && job.where === conversationProject ? undefined : job.where ?? (headed ? undefined : conversationProject)
   const work = localizedWork(job)
   const metadata = [
     project,
     work === title(job) || work === t('Comando') ? undefined : work,
     job.helper ? `via ${job.helper}` : undefined
   ].filter(Boolean).join(' · ')
-  return { agent, metadata }
+  return { agent, metadata, headed }
 }
 
 function JobIdentity({ job, mark, tone, expanded }: { job: Job; mark: string; tone?: Tone; expanded: boolean }) {
-  const { agent, metadata } = jobOrigin(job)
+  const { agent, metadata, headed } = jobOrigin(job)
   const icon = job.session?.agent === 'codex' && env.theme.colorScheme === 'light' ? 'assets/codex-light.png' : agent.icon
   return (
     <Box grow minWidth={0} gap="none">
@@ -395,13 +398,17 @@ function JobIdentity({ job, mark, tone, expanded }: { job: Job; mark: string; to
         <StatusMark mark={mark} tone={tone} />
         <Text size="sm" weight="semibold" truncate={!expanded}>{title(job)}</Text>
       </Row>
-      <Row gap="xs">
-        <Box direction="row" gap="xs" shrink={false}>
-          <Box width={17} height={17} shrink={false}><Image src={icon} alt="" size="full" /></Box>
-          <Text size="xs" weight="medium">{agent.name}</Text>
-        </Box>
-        {metadata ? <Text size="xs" muted truncate>· {metadata}</Text> : null}
-      </Row>
+      {headed ? (
+        metadata ? <Text size="xs" muted truncate>{metadata}</Text> : null
+      ) : (
+        <Row gap="xs">
+          <Box direction="row" gap="xs" shrink={false}>
+            <Box width={17} height={17} shrink={false}><Image src={icon} alt="" size="full" /></Box>
+            <Text size="xs" weight="medium">{agent.name}</Text>
+          </Box>
+          {metadata ? <Text size="xs" muted truncate>· {metadata}</Text> : null}
+        </Row>
+      )}
     </Box>
   )
 }

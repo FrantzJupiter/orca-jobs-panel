@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.4 - 2026-12-28
+
+- Jobs inside a conversation no longer repeat the agent and project shown in its header.
+
 ## 0.10.3 - 2026-12-28
 
 - The default watched folder is now only `~/orca/jobs`. To watch a folder inside your workspaces, add
