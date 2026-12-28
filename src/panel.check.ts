@@ -6,7 +6,7 @@ const MIN = 60_000
 const NOW = new Date(2026, 11, 8, 17, 10).getTime()
 
 const base = (name: string, over: Partial<Job>): Job => ({
-  path: `/logs/${name}`, kind: 'run', name, family: name.replace(/-\d.*$/, ''), dir: '/home/me/twp/local/logs',
+  path: `/logs/${name}`, kind: 'run', name, family: name.replace(/-\d.*$/, ''), dir: '/home/me/shop/logs',
   status: 'passed', startedAt: NOW - 20 * MIN, modifiedAt: NOW - 9 * MIN, size: 10, lastLine: '', steps: [], ...over
 })
 
@@ -14,32 +14,32 @@ const running = base('ci-local-2026-12-08-170321', {
   status: 'running',
   startedAt: NOW - 7 * MIN,
   modifiedAt: NOW - 4_000,
-  lastLine: '(pass) MCP app-attach watchdog > keeps a registered app alive [5264.29ms]',
+  lastLine: '(pass) cart > keeps the total after a reload [5264.29ms]',
   expectedMs: 11 * MIN,
   steps: [
     { name: 'bun run build:packages', state: 'done', durationMs: 75_000, expectedMs: 80_000 },
-    { name: 'twp/check-brand.sh', state: 'done', durationMs: 0, expectedMs: 0 },
+    { name: 'scripts/check-brand.sh', state: 'done', durationMs: 0, expectedMs: 0 },
     { name: 'bun run lint', state: 'done', durationMs: 62_000, expectedMs: 65_000 },
     { name: 'bun run typecheck', state: 'done', durationMs: 82_000, expectedMs: 78_000 },
     { name: 'bun run check:i18n', state: 'done', durationMs: 1_000, expectedMs: 1_000 },
-    { name: 'bun tools/dev/unit-tests/src/run.ts all', state: 'running', startedAt: NOW - 3 * MIN, expectedMs: 450_000 }
+    { name: 'bun test', state: 'running', startedAt: NOW - 3 * MIN, expectedMs: 450_000 }
   ],
   estimate: { progress: 0.58, remainingMs: 270_000, endsAt: NOW + 270_000, overdue: false, basis: 'etapas medidas em 3 rodadas anteriores', weak: false, lowMs: 200_000, highMs: 380_000 }
 })
 
 const build = base('build-head.log', {
   kind: 'file', family: 'build-head', status: 'running', startedAt: NOW - 2 * MIN, modifiedAt: NOW - 3 * MIN + 30_000,
-  lastLine: 'Compiling open_pencil v0.17.0', expectedMs: 7 * MIN,
+  lastLine: 'Compiling shop-desktop v1.4.0', expectedMs: 7 * MIN,
   estimate: { progress: 0.3, remainingMs: 5 * MIN, endsAt: NOW + 5 * MIN, overdue: false, basis: 'mediana de 2 rodadas anteriores', weak: true, lowMs: 4 * MIN, highMs: 6 * MIN }
 })
 
-const claudeCore = { id: 'claude:16653', label: 'Claude · core', agent: 'claude' as const, sessionId: 's-core', title: 'Botão primário em front-web' }
-const codexTwp = { id: 'codex:20111', label: 'Codex · the-white-pencil-org', agent: 'codex' as const, sessionId: 's-twp', title: 'Exportar tokens do Design System' }
+const claudeCore = { id: 'claude:16653', label: 'Claude · shop', agent: 'claude' as const, sessionId: 's-core', title: 'Botão primário no checkout' }
+const codexTwp = { id: 'codex:20111', label: 'Codex · design-system', agent: 'codex' as const, sessionId: 's-twp', title: 'Exportar tokens de design' }
 running.session = claudeCore
 
 const exe = base('proc', {
   kind: 'file', source: 'process', pid: 22858, path: 'proc:22858@1', name: 'bun run tauri build --no-bundle', family: 'bun run tauri build',
-  dir: '/home/me/the-white-pencil-org', status: 'running', startedAt: NOW - 5 * MIN, modifiedAt: NOW, session: codexTwp,
+  dir: '/home/me/design-system', status: 'running', startedAt: NOW - 5 * MIN, modifiedAt: NOW, session: codexTwp,
   lastLine: '', expectedMs: 9 * MIN,
   steps: [
     { name: 'generate:icons', state: 'done', durationMs: 4_000, expectedMs: 4_000 },
@@ -57,7 +57,7 @@ const failed = base('ci-local-2026-12-08-164105', {
   steps: [
     { name: 'bun run build:packages', state: 'done', durationMs: 85_000 },
     { name: 'bun run lint', state: 'done', durationMs: 67_000 },
-    { name: 'bun tools/dev/unit-tests/src/run.ts all', state: 'failed', durationMs: 442_000 }
+    { name: 'bun test', state: 'failed', durationMs: 442_000 }
   ]
 })
 
@@ -67,7 +67,7 @@ const cancelled = base('ci-local-2026-12-09-152805', {
   lastLine: 'CI local: cancelado.',
   steps: [
     { name: 'bun run build:packages', state: 'done', durationMs: 88_000 },
-    { name: 'twp/check-brand.sh', state: 'done', durationMs: 0 },
+    { name: 'scripts/check-brand.sh', state: 'done', durationMs: 0 },
     { name: 'bun run lint', state: 'done', durationMs: 70_000 },
     { name: 'bun run typecheck', state: 'cancelled' },
     { name: 'bun run check:test-types', state: 'skipped' }
@@ -75,32 +75,32 @@ const cancelled = base('ci-local-2026-12-09-152805', {
 })
 cancelled.title = 'CI local (lint, tipos e testes)'
 
-const passed = base('build-desktop-mcp.log', { kind: 'file', family: 'build-desktop-mcp', startedAt: NOW - 3 * 24 * 60 * MIN, modifiedAt: NOW - 3 * 24 * 60 * MIN + 6 * MIN })
+const passed = base('build-desktop.log', { kind: 'file', family: 'build-desktop', startedAt: NOW - 3 * 24 * 60 * MIN, modifiedAt: NOW - 3 * 24 * 60 * MIN + 6 * MIN })
 
 failed.session = claudeCore
 running.title = 'CI local (lint, tipos e testes)'
 build.title = 'Build do app (HEAD)'
 failed.title = 'CI local (lint, tipos e testes)'
-passed.title = 'Build do app desktop + MCP'
+passed.title = 'Build do app desktop'
 passed.tally = { passed: 3, failed: 0, total: 3, unit: 'steps' }
 
 exe.title = 'Build do app desktop'
 failed.tally = { passed: 2, failed: 1, total: 3, unit: 'steps' }
 failed.tests = { passed: 16170, failed: 3, total: 16173, unit: 'tests' }
-failed.reason = '(fail) execute > keeps the undo step when a script throws [12.31ms]'
+failed.reason = '(fail) checkout > keeps the coupon when payment fails [12.31ms]'
 running.tally = { passed: 5, failed: 0, total: 6, unit: 'steps' }
 
 // A process that writes no log: it ended, and nothing says how.
 const pulled = base('proc', {
-  kind: 'file', source: 'process', pid: 23001, path: 'proc:23001@1', name: 'twp/pull.sh', family: 'twp/pull.sh',
-  dir: '/home/me/the-white-pencil-org', status: 'ended', startedAt: NOW - 14 * MIN, modifiedAt: NOW - 13 * MIN, lastLine: '', steps: []
+  kind: 'file', source: 'process', pid: 23001, path: 'proc:23001@1', name: 'scripts/sync.sh', family: 'scripts/sync.sh',
+  dir: '/home/me/design-system', status: 'ended', startedAt: NOW - 14 * MIN, modifiedAt: NOW - 13 * MIN, lastLine: '', steps: []
 })
-pulled.title = 'Pull do TWP'
+pulled.title = 'Sincronizar dependências'
 
 // A first run: nothing to compare with, so no bar value and no total.
 const first = base('proc', {
   kind: 'file', source: 'process', pid: 22900, path: 'proc:22900@1', name: 'bun run tauri build', family: 'bun run tauri build first',
-  dir: '/home/me/the-white-pencil-org', status: 'running', startedAt: NOW - 3 * MIN, modifiedAt: NOW, session: codexTwp, lastLine: '',
+  dir: '/home/me/design-system', status: 'running', startedAt: NOW - 3 * MIN, modifiedAt: NOW, session: codexTwp, lastLine: '',
   steps: [
     { name: 'generate:icons', state: 'done', durationMs: 4_000 },
     { name: 'build:packages', state: 'done', durationMs: 71_000 },
@@ -112,7 +112,7 @@ first.title = 'Build do app desktop'
 // Commands an agent described: what they are for is the title, the kind of work goes under it.
 const asked = (title: string, minutesAgo: number, over: Partial<Job>): Job =>
   base(title, {
-    kind: 'file', source: 'process', path: `proc:${title}`, output: '/tmp/x.output', dir: '/home/me/core', where: 'core', title, what: 'Comando', work: 'command',
+    kind: 'file', source: 'process', path: `proc:${title}`, output: '/tmp/x.output', dir: '/home/me/shop', where: 'shop', title, what: 'Comando', work: 'command',
     startedAt: NOW - (minutesAgo + 1) * MIN, modifiedAt: NOW - minutesAgo * MIN, session: claudeCore, ...(over.status === 'running' ? {} : { exitCode: 0 }), ...over
   })
 const conversation = [
@@ -164,7 +164,7 @@ export default defineCheck({
       'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: [running], finishedCount: 5 }
     }
   },
-  cleanupFailed: { requests: { 'jobs.list': { jobs: [passed], dirs: ['/logs'], readAt: NOW, cleanupError: '/repo/twp/logs-clean.sh: Permission denied' } } },
+  cleanupFailed: { requests: { 'jobs.list': { jobs: [passed], dirs: ['/logs'], readAt: NOW, cleanupError: '/repo/scripts/logs-clean.sh: Permission denied' } } },
   empty: { requests: { 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW } } },
   jobs: { requests: { 'jobs.list': { dirs: ['/logs', '/jobs'], readAt: NOW, jobs: [exe, running, build, failed, passed] } } },
   conversation: { requests: { 'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: conversation }, 'jobs.tail': { text: '1 failed\n11 passed (48.2s)', file: 'x.output' } } },
