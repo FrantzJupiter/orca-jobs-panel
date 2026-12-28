@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# jobrun [-n name] [-d dir] -- command...
+# Runs a command so the Orca Jobs panel can follow it: output goes to the terminal and to a log in
+# ~/orca/jobs, and <log>.meta.json records the agent session that started it, its pid and, at the
+# end, the exit code (so the panel knows it passed or failed instead of guessing from the log).
+set -u
+name=""; dir="${JOBRUN_DIR:-$HOME/orca/jobs}"
+while getopts "n:d:" opt; do
+  case $opt in n) name=$OPTARG ;; d) dir=$OPTARG ;; *) exit 2 ;; esac
+done
+shift $((OPTIND - 1))
+[ "${1:-}" = "--" ] && shift
+[ $# -gt 0 ] || { echo "uso: jobrun [-n nome] [-d pasta] -- comando..." >&2; exit 2; }
+# Already inside a jobrun (a script that wraps itself, run by another that does): one job, not two.
+[ -n "${JOBRUN_LOG:-}" ] && exec "$@"
+command -v jq >/dev/null || { echo "jobrun requires jq" >&2; exit 127; }
+
+[ -n "$name" ] || name=$(printf '%s' "$*" | sed -E 's/[^A-Za-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-40)
+mkdir -p "$dir"
+log="$dir/$name-$(date +%Y-%m-%d-%H%M%S).log"
+meta="$log.meta.json"
+
+# Provider transcript IDs are separate from Orca structured session IDs.
+agent=""; apid=""
+p=$PPID
+while [ "${p:-0}" -gt 1 ] 2>/dev/null; do
+  [ -r "/proc/$p/cmdline" ] || break
+  first=$(tr '\0' '\n' 2>/dev/null < "/proc/$p/cmdline" | head -n 2)
+  for word in $first; do
+    case "$(basename -- "$word")" in claude) agent=claude ;; codex) agent=codex ;; esac
+    [ -n "$agent" ] && break
+  done
+  [ -n "$agent" ] && { apid=$p; break; }
+  p=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null) || break
+done
+if [ -n "$agent" ]; then
+  where=$(basename "$(readlink "/proc/$apid/cwd" 2>/dev/null)")
+  label="$(tr a-z A-Z <<<"${agent:0:1}")${agent:1} · $where"
+  # The agent's id for the conversation: its title and what it said of the command are found by it.
+  sid="${CLAUDE_CODE_SESSION_ID:-}"; [ "$agent" = codex ] && sid="${CODEX_THREAD_ID:-}"
+  id="$agent:$apid"
+elif [ -n "${ORCA_AGENT_SESSION_ID:-}" ]; then
+  agent=other
+  id="orca:$ORCA_AGENT_SESSION_ID"
+  provider="${ORCA_SHARED_TOOL_PROCESS_PROVIDER:-}"
+  label="$(basename "$PWD")"
+  [ -z "$provider" ] || label="$provider · $label"
+fi
+if [ -n "$agent" ]; then
+  session=$(jq -n --arg id "$id" --arg label "$label" --arg agent "$agent" --arg sid "${sid:-}" \
+    --arg orca "${ORCA_AGENT_SESSION_ID:-}" --arg provider "${provider:-}" \
+    '{id:$id,label:$label,agent:$agent} + (if $sid == "" then {} else {sessionId:$sid} end)
+      + (if $orca == "" then {} else {orcaSessionId:$orca} end)
+      + (if $provider == "" then {} else {provider:$provider} end)')
+else
+  session=null
+fi
+
+started=$(($(date +%s) * 1000))
+jq -n --argjson session "$session" --arg command "$*" --arg cwd "$PWD" --argjson pid $$ --argjson startedAt "$started" \
+  '{session:$session,command:$command,cwd:$cwd,pid:$pid,startedAt:$startedAt}' > "$meta"
+
+export JOBRUN_LOG="$log"
+
+finish() {
+  code=$1
+  jq --argjson code "$code" '.exitCode=$code' "$meta" > "$meta.tmp" && mv "$meta.tmp" "$meta"
+  exit "$code"
+}
+trap 'finish 130' INT
+trap 'finish 143' TERM
+
+"$@" 2>&1 | tee "$log"
+finish "${PIPESTATUS[0]}"
