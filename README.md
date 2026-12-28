@@ -4,6 +4,9 @@ Track long-running commands from Orca agents and local logs. The Jobs sidebar sh
 running, how far it got, how long it usually takes, and why it failed. It can also notify you
 when a job ends.
 
+Using Jobs? [Open an issue](https://github.com/FrantzJupiter/orca-jobs-panel/issues/new) and tell me
+what is missing or broken. Reports that it works well are welcome too.
+
 ## Install
 
 Jobs requires Orca 1.4.274 or later. In **Settings → Plugins**, search the community catalog
