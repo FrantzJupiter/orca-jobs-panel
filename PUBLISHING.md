@@ -3,10 +3,12 @@
 Jobs tracks long commands from logs, local Linux processes, and supported agent transcripts. It
 shows progress, recent output and exit status in the sidebar. Publish it as a community plugin.
 
-## Release candidate 0.10.0
+## Release 0.10.1
 
 Jobs tracks local jobs by conversation, searches the full retained history, shows progress
-and recent output, and clears completed jobs from the panel in one step. Automatic log cleanup is off on a fresh install.
+and recent output, and clears completed jobs from the panel in one step. Conversations start
+collapsed with active jobs visible. **Show more jobs** reveals the remaining jobs in a conversation.
+Automatic log cleanup is off on a fresh install.
 The README describes the trusted worker, the files it reads, the platform differences and how
 to enable a cleanup script explicitly.
 
@@ -29,7 +31,7 @@ under the [MIT License](LICENSE). The provider icon notice is in [assets/NOTICE.
 
 ## Community catalog
 
-1. Review the release commit and tag it `v0.10.0` if the manifest version is still `0.10.0`.
+1. Review the release commit. Tag it with `v` followed by the manifest version.
 2. Publish the public GitHub repository and tag, then add the repository topic orca-plugin.
    The Orca community catalog is generated automatically.
 3. Refresh Orca's community catalog and install the tagged release in a clean profile. Verify

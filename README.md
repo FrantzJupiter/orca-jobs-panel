@@ -11,7 +11,7 @@ for **Jobs** by **frantzjupiter**. You can also install the tagged release direc
 On Linux, use `orca-ide` outside an Orca terminal.
 
 ```sh
-orca plugin install FrantzJupiter/orca-jobs-panel@v0.10.0
+orca plugin install FrantzJupiter/orca-jobs-panel@v0.10.1
 ```
 
 Review the requested access when Orca prompts you, then open **Jobs** in the right sidebar.
@@ -68,10 +68,11 @@ their whole duration when the steps are not known. Logs that each run overwrites
 
 ## Sessions, processes and `jobrun`
 
-The panel lists jobs by the conversation that started them, those with something running first.
-What runs has a card; what ended is one line, failures on top; waits, lookups and older runs fold
-behind "Mostrar mais". Colour says only the state, with a mark beside it: running in the accent,
-passed green, failed red, waiting or stalled amber, the rest neutral. The arrow on a job opens its command, project, exit code, steps and output.
+The panel lists jobs by the conversation that started them, with active conversations first.
+Running jobs show progress even when their conversation is collapsed. **Show more jobs** reveals
+completed jobs, waits, and lookups for that conversation. Running jobs use the accent colour,
+passed jobs are green, failed jobs are red, and waiting or stalled jobs are amber. Each state
+has a mark beside it. The arrow on a job opens its command, project, exit code, steps and output.
 
 - **Who and what for** come from the agent's own files, read locally and never sent anywhere
   (`src/agents.ts`). The session id is in the command's environment (`CLAUDE_CODE_SESSION_ID`,

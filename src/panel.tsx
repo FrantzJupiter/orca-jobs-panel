@@ -1,6 +1,4 @@
-// The jobs by the conversation that started them: who asked, then what each command is for. What
-// runs has a card with its progress; what ended is one line, failures first. Waits, lookups and
-// older runs fold behind "Mostrar mais". The arrow on a job opens its command, steps and output.
+// Active jobs show progress beneath each conversation. Other jobs stay folded until opened.
 import {
   atom,
   Grid,
@@ -50,15 +48,13 @@ let searchTimer: ReturnType<typeof setTimeout> | undefined
 const open = atom('open', '', { persist: 'plugin' })
 const tab = atom('tab', 'all', { persist: 'plugin' })
 const tail = atom<{ path: string; text: string } | null>(null)
-/** Blocks folded shut, by id; persisted so the panel opens the way it was left. */
-const folded = atom('folded', '', { persist: 'plugin' })
 /** The keys cleared last, for the undo notice. */
 const cleared = atom<{ count: number; keys?: string[] } | null>(null)
 /** The job whose stop button was pressed once and now asks to be confirmed. */
 const confirming = atom('')
 const notice = atom<string | null>(null)
 
-/** Conversations whose older jobs are shown, by id. */
+/** Conversations whose additional jobs the user opened in this panel. */
 const expanded = atom<string[]>([])
 
 /** Conversations whose whole name is shown, by id. */
@@ -67,8 +63,6 @@ const named = atom<string[]>([])
 /** A conversation name longer than this is cut in the header, so it gets a button to show it whole. */
 const NAME_FITS = 30
 
-/** Finished jobs a conversation shows before the rest folds. */
-const RECENT = 4
 /** A running job that wrote nothing for this long is flagged: it may be stuck. */
 const QUIET_MS = 2 * 60_000
 /** A step this many times slower than its usual is flagged while it runs. */
@@ -201,15 +195,6 @@ async function stop(job: Job): Promise<void> {
     set(notice, t('Não consegui parar ({detail}).', { detail: cause instanceof Error ? cause.message : String(cause) }))
   }
   await refresh()
-}
-
-function isFolded(id: string): boolean {
-  return read(folded).split(',').includes(id)
-}
-
-function fold(id: string): void {
-  const ids = read(folded).split(',').filter(Boolean)
-  set(folded, (ids.includes(id) ? ids.filter((other) => other !== id) : [...ids, id]).join(','))
 }
 
 function toggle(path: string, isOpen: boolean): void {
@@ -607,18 +592,21 @@ function conversations(list: Job[]): Group[] {
   return [...groups.values()].sort((a, b) => active(b) - active(a) || newest(b) - newest(a))
 }
 
-function Conversation({ group, now, all, searching }: { group: Group; now: number; all: boolean; searching: boolean }) {
+function Conversation({ group, now, browsingHistory }: { group: Group; now: number; browsingHistory: boolean }) {
   const { jobs: list } = group
-  const running = list.filter((job) => job.status === 'running' && !isMinor(job.work))
-  const minor = list.filter((job) => job.status === 'running' && isMinor(job.work))
-  const failed = list.filter((job) => job.status === 'failed')
-  const finished = list.filter((job) => job.status !== 'running' && job.status !== 'failed')
-  const recent = finished.filter((job) => !isMinor(job.work)).slice(0, RECENT)
-  const more = finished.filter((job) => !recent.includes(job))
+  const running: Job[] = []
+  const waiting: Job[] = []
+  const failed: Job[] = []
+  const finished: Job[] = []
+  for (const job of list) {
+    if (job.status === 'running') (isMinor(job.work) ? waiting : running).push(job)
+    else if (job.status === 'failed') failed.push(job)
+    else finished.push(job)
+  }
+  const additionalCount = waiting.length + failed.length + finished.length
   const isExpanded = read(expanded).includes(group.id)
-  const shut = !searching && isFolded(group.id)
   const isNamed = read(named).includes(group.id)
-  const rows = [...minor, ...failed, ...(all || isExpanded ? finished : recent)]
+  const toggleJobs = () => set(expanded, isExpanded ? read(expanded).filter((id) => id !== group.id) : [...read(expanded), group.id])
   return (
     <Box gap="xs">
       <Box direction="row" justify="between" align="center" gap="sm" paddingX="sm" paddingY="xs" radius="sm" background="muted">
@@ -648,38 +636,33 @@ function Conversation({ group, now, all, searching }: { group: Group; now: numbe
         <Box shrink={false}>
           <Row gap="none">
             <Counts list={list} brief />
-            {!searching && list.some((job) => job.status !== 'running') ? (
+            {!browsingHistory && (failed.length > 0 || finished.length > 0) ? (
               <IconButton icon="delete" label={t('Limpar {title}', { title: group.title })} tooltip={t('Limpar os terminados desta conversa')} size="xs" onPress={() => void clear(list)} />
             ) : null}
-            {searching ? null : (
-              <IconButton icon={shut ? 'expand' : 'collapse'} label={t(shut ? 'Abrir {title}' : 'Fechar {title}', { title: group.title })} tooltip={t(shut ? 'Abrir' : 'Fechar')} size="xs" onPress={() => fold(group.id)} />
-            )}
+            {additionalCount > 0 ? (
+              <IconButton icon={isExpanded ? 'collapse' : 'expand'} label={t(isExpanded ? 'Fechar {title}' : 'Abrir {title}', { title: group.title })} tooltip={t(isExpanded ? 'Fechar' : 'Abrir')} size="xs" onPress={toggleJobs} />
+            ) : null}
           </Row>
         </Box>
       </Box>
-      {shut ? null : running.map((job) => <RunningCard job={job} now={now} />)}
-      {shut || rows.length === 0 ? null : (
+      {running.map((job) => <RunningCard job={job} now={now} />)}
+      {additionalCount > 0 ? (
+        <Box direction="row" paddingX="xs">
+          <Button size="xs" variant="ghost" onPress={toggleJobs}>
+            {isExpanded ? t('Ver menos') : t(additionalCount === 1 ? 'Ver mais 1 job' : 'Ver mais {count} jobs', { count: additionalCount })}
+          </Button>
+        </Box>
+      ) : null}
+      {isExpanded && additionalCount > 0 ? (
         <Box paddingY="xs" gap="xs">
-          {rows.map((job, index) => (
+          {[...waiting, ...failed, ...finished].map((job, index) => (
             <Stack gap="xs">
               {index > 0 ? <Separator /> : null}
               <JobRow job={job} now={now} />
             </Stack>
           ))}
         </Box>
-      )}
-      {shut || all || more.length === 0 ? null : (
-        <Box direction="row" paddingX="xs">
-          <Button
-            size="xs"
-            variant="ghost"
-            tooltip={t('Consultas, esperas e jobs mais antigos')}
-            onPress={() => set(expanded, isExpanded ? read(expanded).filter((id) => id !== group.id) : [...read(expanded), group.id])}
-          >
-            {isExpanded ? t('Mostrar menos') : recent.length > 0 || more.some((job) => !isMinor(job.work)) ? t('Mostrar mais {count}', { count: more.length }) : t(more.length === 1 ? 'Mostrar {count} consulta' : 'Mostrar {count} consultas', { count: more.length })}
-          </Button>
-        </Box>
-      )}
+      ) : null}
     </Box>
   )
 }
@@ -713,7 +696,7 @@ function Body({ filter, list, now, browsingHistory }: { filter: JobFilter; list:
     <Stack gap="sm">
       {conversations(shown).map((group) => (
         <Stack gap="sm">
-          <Conversation group={group} now={now} all={browsingHistory || filter !== 'all'} searching={browsingHistory} />
+          <Conversation group={group} now={now} browsingHistory={browsingHistory} />
           <Separator />
         </Stack>
       ))}
