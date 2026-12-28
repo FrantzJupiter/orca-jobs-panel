@@ -56,7 +56,7 @@ const RULES: [Work, RegExp][] = [
   ['test', /\bplaywright test\b|\bvitest\b|\bjest\b|\b(?:bun|npm|pnpm|yarn|cargo|go)\s+(?:run\s+)?test\b|\btest:\w|\bpytest\b|\.(?:spec|test)\.[jt]sx?\b/],
   ['check', /\bci-local\b|\bfront-check\b|\b(?:ox|es)lint\b|\b(?:vue-)?tsc\b|\brun\s+(?:lint|check|typecheck|format)\b/],
   ['build', /\b(?:tauri|cargo|vite|docker|docker compose)\s+build\b|\brun\s+build\b|\bbuild-desktop\b|\brebuild\b/],
-  ['server', /\b(?:run\s+dev|compose\s+up|twr\s+(?:up|front|dev)|vite\s+(?:--port|preview))\b|\bserve\b|\bdev:\w/],
+  ['server', /\b(?:run\s+dev|compose\s+up|vite\s+(?:--port|preview))\b|\bserve\b|\bdev:\w/],
   ['browser', /\bplaywright\b|\bchromium\b|\b(?:screen)?shots?\b|\bshoot\b/],
   ['git', /^(?:git|gh)\b/],
   ['lookup', /^(?:grep|rg|find|ls|cat|head|tail|sed\s+-n|wc|jq|which|curl|awk|ps|pgrep|df|du|stat|docker\s+(?:ps|logs|inspect))\b/]

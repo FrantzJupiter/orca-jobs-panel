@@ -261,14 +261,14 @@ test('finds a long command in a fake /proc, under the script and the agent that 
   }
   writeFileSync(join(root, 'stat'), 'btime 1000\n')
   proc(10, 1, ['/home/me/.local/bin/claude', '--verbose'], '/work/core')
-  proc(11, 10, ['/bin/bash', '-c', 'source snap; bash twp/build-desktop.sh'], '/work/twp')
-  proc(12, 11, ['bash', 'twp/build-desktop.sh'], '/work/twp')
-  proc(13, 12, ['bun', 'run', 'tauri', 'build', '--no-bundle'], '/work/twp')
-  proc(14, 13, ['rustc', '--crate-name', 'x'], '/work/twp')
+  proc(11, 10, ['/bin/bash', '-c', 'source snap; bash tools/build-desktop.sh'], '/work/app')
+  proc(12, 11, ['bash', 'tools/build-desktop.sh'], '/work/app')
+  proc(13, 12, ['bun', 'run', 'tauri', 'build', '--no-bundle'], '/work/app')
+  proc(14, 13, ['rustc', '--crate-name', 'x'], '/work/app')
   const found = findRunning(['tauri build', 'build-desktop'], root)
   assert.equal(found.length, 1)
   assert.equal(found[0]?.pid, 12)
-  assert.equal(found[0]?.command, 'twp/build-desktop.sh')
+  assert.equal(found[0]?.command, 'tools/build-desktop.sh')
   assert.equal(found[0]?.leaf, 'rustc --crate-name x')
   assert.equal(found[0]?.session.label, 'Claude · core')
   assert.equal(found[0]?.startedAt, 1000 * 1000 + 50 * 1000)
@@ -284,11 +284,11 @@ test('a build that runs scripts inside scripts is one job, its innermost scripts
   }
   writeFileSync(join(root, 'stat'), 'btime 1000\n')
   proc(10, 1, ['/home/me/.local/bin/claude'], '/work/core')
-  proc(12, 10, ['bash', 'twp/build-desktop.sh'], '/work/twp')
-  proc(13, 12, ['bun', 'run', 'tauri', 'build'], '/work/twp')
-  proc(14, 13, ['sh', '-c', 'bun run build'], '/work/twp')
-  proc(15, 14, ['bun', 'run', 'build'], '/work/twp')
-  proc(16, 15, ['bun', 'run', 'build:packages'], '/work/twp')
+  proc(12, 10, ['bash', 'tools/build-desktop.sh'], '/work/app')
+  proc(13, 12, ['bun', 'run', 'tauri', 'build'], '/work/app')
+  proc(14, 13, ['sh', '-c', 'bun run build'], '/work/app')
+  proc(15, 14, ['bun', 'run', 'build'], '/work/app')
+  proc(16, 15, ['bun', 'run', 'build:packages'], '/work/app')
   proc(17, 16, ['sh', '-c', 'bun run build'], '/work/packages/core')
   proc(18, 17, ['bun', 'run', 'build'], '/work/packages/core')
   const found = findRunning(['tauri build', 'build-desktop', 'bun run build'], root)
@@ -383,9 +383,9 @@ test('the process that writes a run folder is listed once, as the run, which kee
   const now = Date.now()
   run(root, 'ci-local-2026-12-09-1528', now, [['bun run build', 60]])
   const process = {
-    path: 'proc:4242@1', kind: 'file' as const, name: 'bash twp/ci-local.sh', family: 'bash twp/ci-local.sh', dir: '/repo',
+    path: 'proc:4242@1', kind: 'file' as const, name: 'bash tools/ci-local.sh', family: 'bash tools/ci-local.sh', dir: '/repo',
     status: 'running' as const, startedAt: (listJobs([root], { limit: 5, now })[0]?.startedAt ?? now) - 2_000, modifiedAt: now,
-    size: 0, lastLine: '', steps: [], source: 'process' as const, pid: 4242, command: 'bash twp/ci-local.sh'
+    size: 0, lastLine: '', steps: [], source: 'process' as const, pid: 4242, command: 'bash tools/ci-local.sh'
   }
   const jobs = listJobs([root], { limit: 5, now, extra: [process] })
   assert.equal(jobs.length, 1)
@@ -406,9 +406,9 @@ test('a run folder whose meta.json names a process below the one found is that r
   const dir = run(root, 'zz-test-failed', now, [['bun run build', 60]])
   writeFileSync(join(dir, 'meta.json'), JSON.stringify({ pid: 21, startedAt: now }))
   const process = {
-    path: 'proc:20@1', kind: 'file' as const, name: 'timeout 4 twp/ci-local.sh', family: 'timeout twp/ci-local.sh', dir: '/repo',
+    path: 'proc:20@1', kind: 'file' as const, name: 'timeout 4 tools/ci-local.sh', family: 'timeout tools/ci-local.sh', dir: '/repo',
     status: 'running' as const, startedAt: now - 60 * MIN, modifiedAt: now,
-    size: 0, lastLine: '', steps: [], source: 'process' as const, pid: 20, command: 'timeout 4 twp/ci-local.sh --failed'
+    size: 0, lastLine: '', steps: [], source: 'process' as const, pid: 20, command: 'timeout 4 tools/ci-local.sh --failed'
   }
   const jobs = listJobs([root], { limit: 5, now, extra: [process], procRoot })
   assert.equal(jobs.length, 1)
@@ -421,7 +421,7 @@ test('a process whose output went to a file is read from it, and ends with what 
   writeFileSync(output, 'Compiling\n    Finished `release` profile\nbuild exit 0\n')
   const now = Date.now()
   const ended = {
-    path: 'proc:4243@1', kind: 'file' as const, name: 'twp/build-desktop.sh', family: 'twp/build-desktop.sh', dir: '/repo',
+    path: 'proc:4243@1', kind: 'file' as const, name: 'tools/build-desktop.sh', family: 'tools/build-desktop.sh', dir: '/repo',
     status: 'ended' as const, startedAt: now - 8 * MIN, modifiedAt: now, size: 0, lastLine: '', steps: [], source: 'process' as const, pid: 4243, output
   }
   const [job] = listJobs([join(root, 'none')], { limit: 5, now, extra: [ended] })
@@ -431,18 +431,18 @@ test('a process whose output went to a file is read from it, and ends with what 
 
 test('dirs: relative lines are looked for in each workspace, and * matches one path segment', () => {
   const root = mkdtempSync(join(tmpdir(), 'dirs-'))
-  for (const repo of ['app', 'app-wt', 'other']) mkdirSync(join(root, repo, 'twp', 'local', 'logs'), { recursive: true })
-  assert.deepEqual(expandDirs('twp/local/logs', [join(root, 'app'), join(root, 'gone')]), [join(root, 'app', 'twp', 'local', 'logs')])
-  assert.deepEqual(expandDirs(`${root}/app*/twp/local/logs`).sort(), [join(root, 'app', 'twp', 'local', 'logs'), join(root, 'app-wt', 'twp', 'local', 'logs')].sort())
+  for (const repo of ['app', 'app-wt', 'other']) mkdirSync(join(root, repo, 'tools', 'local', 'logs'), { recursive: true })
+  assert.deepEqual(expandDirs('tools/local/logs', [join(root, 'app'), join(root, 'gone')]), [join(root, 'app', 'tools', 'local', 'logs')])
+  assert.deepEqual(expandDirs(`${root}/app*/tools/local/logs`).sort(), [join(root, 'app', 'tools', 'local', 'logs'), join(root, 'app-wt', 'tools', 'local', 'logs')].sort())
   assert.deepEqual(expandDirs(`${root}/missing`), [])
 })
 
 test('dirs: a folder two workspaces reach, one through a symlink, is watched once', () => {
   const root = mkdtempSync(join(tmpdir(), 'dirs-'))
-  mkdirSync(join(root, 'app', 'twp', 'local', 'logs'), { recursive: true })
-  mkdirSync(join(root, 'app-wt', 'twp'), { recursive: true })
-  symlinkSync(join(root, 'app', 'twp', 'local'), join(root, 'app-wt', 'twp', 'local'))
-  assert.deepEqual(expandDirs('twp/local/logs', [join(root, 'app-wt'), join(root, 'app')]), [join(root, 'app', 'twp', 'local', 'logs')])
+  mkdirSync(join(root, 'app', 'tools', 'local', 'logs'), { recursive: true })
+  mkdirSync(join(root, 'app-wt', 'tools'), { recursive: true })
+  symlinkSync(join(root, 'app', 'tools', 'local'), join(root, 'app-wt', 'tools', 'local'))
+  assert.deepEqual(expandDirs('tools/local/logs', [join(root, 'app-wt'), join(root, 'app')]), [join(root, 'app', 'tools', 'local', 'logs')])
 })
 
 /** A fake /proc: each process with its parent, command line and folder. */
@@ -466,7 +466,7 @@ function claudeShell(command: string): string[] {
 
 test('the command an agent ran is read from its shell line, without the setup in front', () => {
   const proc = (args: string[]) => ({ pid: 1, ppid: 0, startedAt: 0, args })
-  assert.equal(commandOf(proc(claudeShell(`cd "/repo x" && source twp/env.sh && CARGO_BUILD_JOBS=3 jobrun -n b -- echo 'hi'`))), "jobrun -n b -- echo 'hi'")
+  assert.equal(commandOf(proc(claudeShell(`cd "/repo x" && source tools/env.sh && CARGO_BUILD_JOBS=3 jobrun -n b -- echo 'hi'`))), "jobrun -n b -- echo 'hi'")
   assert.equal(commandOf(proc(['bash', '-lc', 'cd /repo && bun test ./a.test.ts'])), 'bun test ./a.test.ts')
   assert.equal(commandOf(proc(['bash', '-lc', 'cd /repo; timeout 240 nice -n 19 bun test'])), 'bun test')
   const heredoc = claudeShell("cd /repo; python3 - <<'EOF'\nprint(1)\nEOF").map((arg) => arg.replace(' < /dev/null', ''))
@@ -505,11 +505,11 @@ test('a quick command an agent runs is not a job', () => {
 test('an agent shell that runs jobrun is listed once, by the log, which takes its session', () => {
   const { root: procRoot, proc } = fakeProc()
   proc(10, 1, ['/home/me/.local/bin/claude'])
-  proc(11, 10, claudeShell('jobrun -n twp-build-head -- twp/build-desktop.sh --head'))
-  proc(12, 11, ['bash', '/home/me/.local/bin/jobrun', '-n', 'twp-build-head', '--', 'twp/build-desktop.sh'])
+  proc(11, 10, claudeShell('jobrun -n app-build-head -- tools/build-desktop.sh --head'))
+  proc(12, 11, ['bash', '/home/me/.local/bin/jobrun', '-n', 'app-build-head', '--', 'tools/build-desktop.sh'])
   const dir = mkdtempSync(join(tmpdir(), 'jobs-shell-'))
-  writeFileSync(join(dir, 'twp-build-head-2026-12-15-1800.log'), 'Compiling x\n')
-  writeFileSync(join(dir, 'twp-build-head-2026-12-15-1800.log.meta.json'), JSON.stringify({ command: 'twp/build-desktop.sh', pid: 12, startedAt: 1000 * 1000 + 50 * 1000 }))
+  writeFileSync(join(dir, 'app-build-head-2026-12-15-1800.log'), 'Compiling x\n')
+  writeFileSync(join(dir, 'app-build-head-2026-12-15-1800.log.meta.json'), JSON.stringify({ command: 'tools/build-desktop.sh', pid: 12, startedAt: 1000 * 1000 + 50 * 1000 }))
   const session = { id: 'claude:10', label: 'Claude · core', agent: 'claude' as const }
   const shell = {
     path: 'proc:11@1', kind: 'file' as const, name: 'jobrun', family: 'jobrun', dir: '/repo', status: 'running' as const,
@@ -517,7 +517,7 @@ test('an agent shell that runs jobrun is listed once, by the log, which takes it
   }
   const jobs = listJobs([dir], { limit: 5, extra: [shell], procRoot })
   assert.equal(jobs.length, 1)
-  assert.equal(jobs[0]?.name, 'twp-build-head-2026-12-15-1800.log')
+  assert.equal(jobs[0]?.name, 'app-build-head-2026-12-15-1800.log')
   assert.equal(jobs[0]?.session?.label, 'Claude · core')
 })
 
@@ -540,13 +540,13 @@ test('counts what passed: the steps with a result, else the tests a runner count
 test('the script jobrun runs below it is listed once, by the log, and is not kept as ended', () => {
   const { root: procRoot, proc } = fakeProc()
   proc(10, 1, ['/home/me/.local/bin/claude'])
-  proc(12, 10, ['bash', '/home/me/.local/bin/jobrun', '-n', 'twp-build-head', '--', 'twp/build-desktop.sh'])
-  proc(13, 12, ['bash', 'twp/build-desktop.sh', '--head'])
+  proc(12, 10, ['bash', '/home/me/.local/bin/jobrun', '-n', 'app-build-head', '--', 'tools/build-desktop.sh'])
+  proc(13, 12, ['bash', 'tools/build-desktop.sh', '--head'])
   const dir = mkdtempSync(join(tmpdir(), 'jobs-below-'))
-  writeFileSync(join(dir, 'twp-build-head-2026-12-15-1800.log'), 'Compiling x\n')
-  writeFileSync(join(dir, 'twp-build-head-2026-12-15-1800.log.meta.json'), JSON.stringify({ command: 'twp/build-desktop.sh', pid: 12, startedAt: 1000 * 1000 + 50 * 1000 }))
+  writeFileSync(join(dir, 'app-build-head-2026-12-15-1800.log'), 'Compiling x\n')
+  writeFileSync(join(dir, 'app-build-head-2026-12-15-1800.log.meta.json'), JSON.stringify({ command: 'tools/build-desktop.sh', pid: 12, startedAt: 1000 * 1000 + 50 * 1000 }))
   const script = {
-    path: 'proc:13@1', kind: 'file' as const, name: 'twp/build-desktop.sh --head', family: 'twp/build-desktop.sh', dir: '/repo', status: 'running' as const,
+    path: 'proc:13@1', kind: 'file' as const, name: 'tools/build-desktop.sh --head', family: 'tools/build-desktop.sh', dir: '/repo', status: 'running' as const,
     startedAt: 1, modifiedAt: 1, size: 0, lastLine: '', steps: [], source: 'process' as const, pid: 13
   } as Job
   const jobs = listJobs([dir], { limit: 5, extra: [script], procRoot })
@@ -557,11 +557,11 @@ test('the script jobrun runs below it is listed once, by the log, and is not kep
 test('a jobrun log takes the phases of the process it merges, when it has no steps of its own', () => {
   const { root: procRoot, proc } = fakeProc()
   proc(10, 1, ['/home/me/.local/bin/claude'])
-  proc(11, 10, claudeShell('jobrun -n twp-rebuild -- twp/heavy.sh twp/build-desktop.sh --head'))
-  proc(12, 11, ['bash', '/home/me/.local/bin/jobrun', '-n', 'twp-rebuild', '--', 'twp/heavy.sh', 'twp/build-desktop.sh'])
+  proc(11, 10, claudeShell('jobrun -n app-rebuild -- tools/heavy.sh tools/build-desktop.sh --head'))
+  proc(12, 11, ['bash', '/home/me/.local/bin/jobrun', '-n', 'app-rebuild', '--', 'tools/heavy.sh', 'tools/build-desktop.sh'])
   const dir = mkdtempSync(join(tmpdir(), 'jobs-phases-'))
-  writeFileSync(join(dir, 'twp-rebuild-2026-12-15-1800.log'), 'Compiling x\n')
-  writeFileSync(join(dir, 'twp-rebuild-2026-12-15-1800.log.meta.json'), JSON.stringify({ command: 'twp/heavy.sh twp/build-desktop.sh --head', pid: 12, startedAt: 1000 * 1000 + 50 * 1000 }))
+  writeFileSync(join(dir, 'app-rebuild-2026-12-15-1800.log'), 'Compiling x\n')
+  writeFileSync(join(dir, 'app-rebuild-2026-12-15-1800.log.meta.json'), JSON.stringify({ command: 'tools/heavy.sh tools/build-desktop.sh --head', pid: 12, startedAt: 1000 * 1000 + 50 * 1000 }))
   const steps = [
     { name: 'bun install', state: 'done' as const, durationMs: 20_000 },
     { name: 'cargo build', state: 'running' as const, startedAt: 1 }
@@ -577,11 +577,11 @@ test('a jobrun log takes the phases of the process it merges, when it has no ste
 test('a jobrun log with a new name estimates from the runs of its command', () => {
   const dir = mkdtempSync(join(tmpdir(), 'jobs-command-family-'))
   const now = Date.now()
-  const log = join(dir, 'twp-rebuild-23-open-2026-12-15-181224.log')
+  const log = join(dir, 'app-rebuild-23-open-2026-12-15-181224.log')
   writeFileSync(log, 'Compiling x\n')
-  writeFileSync(`${log}.meta.json`, JSON.stringify({ command: 'twp/heavy.sh twp/build-desktop.sh --head' }))
+  writeFileSync(`${log}.meta.json`, JSON.stringify({ command: 'tools/heavy.sh tools/build-desktop.sh --head' }))
   touch(log, now)
-  const history = { 'twp/heavy.sh twp/build-desktop.sh': [{ run: 'a', ms: 6 * MIN }, { run: 'b', ms: 8 * MIN }, { run: 'c', ms: 7 * MIN }] }
+  const history = { 'tools/heavy.sh tools/build-desktop.sh': [{ run: 'a', ms: 6 * MIN }, { run: 'b', ms: 8 * MIN }, { run: 'c', ms: 7 * MIN }] }
   const [job] = listJobs([dir], { limit: 5, now, history })
   assert.equal(job?.status, 'running')
   assert.equal(job?.expectedMs, 7 * MIN)
@@ -676,12 +676,12 @@ test('a lint failure is told by its first diagnostic, not by the script that exi
 })
 
 test('a command is named by what runs, and the status bar cuts a long name', () => {
-  assert.equal(commandWords(`twp/fig.sh find '1544085878:27868' 2>&1 | head -5`), 'twp/fig.sh find 1544085878:27868')
+  assert.equal(commandWords(`tools/fig.sh find '1544085878:27868' 2>&1 | head -5`), 'tools/fig.sh find 1544085878:27868')
   assert.equal(commandWords('bun run build > build.log'), 'bun run build')
   assert.equal(commandWords('cargo test -p updater && echo done'), 'cargo test -p updater')
   const now = Date.now()
-  const long: Job = { path: 'p', key: 'k', kind: 'file', name: 'n', family: 'n', dir: '/', status: 'running', startedAt: now - MIN, modifiedAt: now, size: 0, lastLine: '', steps: [], title: 'Bunx vite build outDir twp local perf run' }
-  assert.equal(statusBar([long], now).text, 'Bunx vite build outDir twp…')
+  const long: Job = { path: 'p', key: 'k', kind: 'file', name: 'n', family: 'n', dir: '/', status: 'running', startedAt: now - MIN, modifiedAt: now, size: 0, lastLine: '', steps: [], title: 'Bunx vite build outDir dist local perf run' }
+  assert.equal(statusBar([long], now).text, 'Bunx vite build outDir dist…')
   assert.match(statusBar([long], now).tooltip ?? '', /perf run/)
 })
 
@@ -704,9 +704,9 @@ test('a fresh install leaves workspace cleanup scripts untouched', async () => {
   assert.equal(cleanup, '')
 
   const root = mkdtempSync(join(tmpdir(), 'jobs-clean-default-'))
-  mkdirSync(join(root, 'twp'))
+  mkdirSync(join(root, 'tools'))
   const marker = join(root, 'cleanup-ran')
-  writeFileSync(join(root, 'twp', 'logs-clean.sh'), 'touch "$(dirname "$0")/../cleanup-ran"\n')
+  writeFileSync(join(root, 'tools', 'logs-clean.sh'), 'touch "$(dirname "$0")/../cleanup-ran"\n')
   const worker = await mountWorker(main, { host: mockHost({
     settings: { cleanup: cleanup ?? '', dirs: root, agentSeconds: 0 },
     results: { 'workspace.list': { workspaces: [{ hostId: 'local', path: root }] } },
@@ -723,23 +723,23 @@ test('a fresh install leaves workspace cleanup scripts untouched', async () => {
 test('a cleanup script that fails is reported with its reason; one that works is summarised; a missing one is skipped', async () => {
   const repo = (body: string | null) => {
     const root = mkdtempSync(join(tmpdir(), 'jobs-clean-'))
-    mkdirSync(join(root, 'twp/local'), { recursive: true })
-    if (body !== null) writeFileSync(join(root, 'twp/logs-clean.sh'), `#!/usr/bin/env bash\n${body}\n`)
+    mkdirSync(join(root, 'tools/local'), { recursive: true })
+    if (body !== null) writeFileSync(join(root, 'tools/logs-clean.sh'), `#!/usr/bin/env bash\n${body}\n`)
     return root
   }
-  const bad = await runCleanup([repo('echo "disk on fire" >&2; exit 1')], 'twp/logs-clean.sh')
+  const bad = await runCleanup([repo('echo "disk on fire" >&2; exit 1')], 'tools/logs-clean.sh')
   assert.equal(bad.done.length, 0)
   assert.match(bad.errors[0] ?? '', /logs-clean\.sh: disk on fire/)
-  const good = await runCleanup([repo('echo "Deleted 2 of 9 items"')], 'twp/logs-clean.sh')
+  const good = await runCleanup([repo('echo "Deleted 2 of 9 items"')], 'tools/logs-clean.sh')
   assert.deepEqual(good, { done: ['Deleted 2 of 9 items'], errors: [] })
-  assert.deepEqual(await runCleanup([repo(null)], 'twp/logs-clean.sh'), { done: [], errors: [] })
+  assert.deepEqual(await runCleanup([repo(null)], 'tools/logs-clean.sh'), { done: [], errors: [] })
   assert.deepEqual(await runCleanup([repo('exit 1')], '../escape.sh'), { done: [], errors: [] })
-  // Two worktrees of one clone share twp/local: one run.
+  // Two worktrees of one clone share tools/local: one run.
   const main = repo('echo once')
   const tree = mkdtempSync(join(tmpdir(), 'jobs-tree-'))
-  symlinkSync(join(main, 'twp/local'), join(tree, 'local'))
-  mkdirSync(join(tree, 'twp'), { recursive: true })
-  symlinkSync(join(main, 'twp/local'), join(tree, 'twp/local'))
-  symlinkSync(join(main, 'twp/logs-clean.sh'), join(tree, 'twp/logs-clean.sh'))
-  assert.equal((await runCleanup([main, tree], 'twp/logs-clean.sh')).done.length, 1)
+  symlinkSync(join(main, 'tools/local'), join(tree, 'local'))
+  mkdirSync(join(tree, 'tools'), { recursive: true })
+  symlinkSync(join(main, 'tools/local'), join(tree, 'tools/local'))
+  symlinkSync(join(main, 'tools/logs-clean.sh'), join(tree, 'tools/logs-clean.sh'))
+  assert.equal((await runCleanup([main, tree], 'tools/logs-clean.sh')).done.length, 1)
 })

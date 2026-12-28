@@ -5,8 +5,7 @@ What the panel reads, how it decides a job's state and where each piece of infor
 ## Logs and run folders
 
 The folders in the `dirs` setting (`ignore` leaves out names such as an app log that never ends).
-Jobs watches `~/orca/jobs`, used by `jobrun`, and looks for `twp/local/logs` (a default from the project Jobs was first built for) in open workspaces
-that have that folder. Add other folders in the settings. Relative patterns resolve from each
+Jobs watches `~/orca/jobs`, used by `jobrun`. Add other folders in the settings. Relative patterns resolve from each
 open local workspace, `~/` refers to your home directory, and `*` or `?` matches within one
 path segment.
 

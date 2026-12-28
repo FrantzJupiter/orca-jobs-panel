@@ -6,6 +6,8 @@ what is running, how far it got, how long it usually takes, and why it failed.
 [![Release](https://img.shields.io/github/v/release/FrantzJupiter/orca-jobs-panel)](https://github.com/FrantzJupiter/orca-jobs-panel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+<img src="docs/screenshots/panel.png" width="420" alt="The Jobs panel with two running jobs under one conversation, using fictional data">
+
 ## Features
 
 - **Finds jobs on its own.** Commands from Claude, Codex and other agents, processes on Linux, and
@@ -23,7 +25,7 @@ Jobs requires Orca 1.4.274 or later. In **Settings → Plugins**, search the com
 **Jobs** by **frantzjupiter**, or install from GitHub (use `orca-ide` outside an Orca terminal on Linux):
 
 ```sh
-orca plugin install FrantzJupiter/orca-jobs-panel@v0.10.2
+orca plugin install FrantzJupiter/orca-jobs-panel@v0.10.3
 ```
 
 Review the requested access, then open **Jobs** in the right sidebar.

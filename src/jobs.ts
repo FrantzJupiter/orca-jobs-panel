@@ -1,7 +1,7 @@
 // Reading logs into jobs, kept apart from the worker so tests run it on fixtures.
 //
 // A job is either one log file, or a run folder: a folder in a watched folder that holds one log
-// per step, like twp/ci-local.sh writes. A run folder may also hold `steps.txt` (the planned
+// per step, like tools/ci-local.sh writes. A run folder may also hold `steps.txt` (the planned
 // steps, one per line, written when the run starts) and `summary.log` (the run's console summary,
 // `ok   85s  bun run lint` per finished step and an end line). Without them the steps are read from
 // the step logs alone, in the order they were created.
@@ -37,9 +37,9 @@ const STEP_TAIL_BYTES = 8 * 1024
 
 /**
  * The folders a `dirs` setting names. `~/` is the home; a line that is neither absolute nor under
- * the home (`twp/local/logs`) is looked for in each Orca workspace, so every worktree of a repo
+ * the home (`tools/local/logs`) is looked for in each Orca workspace, so every worktree of a repo
  * is watched without listing it. `*` and `?` match within one path segment, so a `*` segment
- * between `~/Repos` and `twp/local/logs` covers every clone. Only folders that exist are returned.
+ * between `~/Repos` and `tools/local/logs` covers every clone. Only folders that exist are returned.
  */
 export function expandDirs(setting: string, workspaces: string[] = []): string[] {
   const found = new Set<string>()
@@ -51,7 +51,7 @@ export function expandDirs(setting: string, workspaces: string[] = []): string[]
 }
 
 /**
- * The folder's real path: a worktree whose `twp/local` links to the main clone's reaches the same
+ * The folder's real path: a worktree whose `tools/local` links to the main clone's reaches the same
  * logs, and listed under both paths each run showed twice, once without its agent.
  */
 function realOrSelf(path: string): string {
@@ -685,12 +685,12 @@ export function listJobs(dirs: string[], options: ListOptions): Job[] {
   const logged = [...files.filter((job) => !merged.has(job.path)), ...runs]
   // A process a wrapper (`jobrun`) started is already listed through its log: not twice.
   const wrapped = new Set(logged.flatMap((job) => (job.pid === undefined ? [] : [job.pid])))
-  // A script that writes a run folder (twp/ci-local.sh) is also a process found in /proc: the run
+  // A script that writes a run folder (tools/ci-local.sh) is also a process found in /proc: the run
   // folder lists it, with its steps, so the process is not listed a second time. It is the same
   // run when the command names the run's family and the folder was made right after it started.
   // The run takes the process's pid and session, so its card can still be stopped and grouped.
   // A run folder whose meta.json names the process, or a process below it, is that process's run
-  // whatever the folder is called: a TWP_CI_LOG_DIR of another name listed it twice otherwise.
+  // whatever the folder is called: a CI_LOG_DIR of another name listed it twice otherwise.
   let procs = options.procs
   const namesProcess = (run: Job, job: Job) =>
     run.pid !== undefined && job.pid !== undefined && (run.pid === job.pid || runsUnder(run.pid, job.pid, (procs ??= readProcs(options.procRoot))))

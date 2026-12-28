@@ -34,12 +34,12 @@ const build = base('build-head.log', {
 })
 
 const claudeCore = { id: 'claude:16653', label: 'Claude · shop', agent: 'claude' as const, sessionId: 's-core', title: 'Botão primário no checkout' }
-const codexTwp = { id: 'codex:20111', label: 'Codex · design-system', agent: 'codex' as const, sessionId: 's-twp', title: 'Exportar tokens de design' }
+const codexDesign = { id: 'codex:20111', label: 'Codex · design-system', agent: 'codex' as const, sessionId: 's-design', title: 'Exportar tokens de design' }
 running.session = claudeCore
 
 const exe = base('proc', {
   kind: 'file', source: 'process', pid: 22858, path: 'proc:22858@1', name: 'bun run tauri build --no-bundle', family: 'bun run tauri build',
-  dir: '/home/me/design-system', status: 'running', startedAt: NOW - 5 * MIN, modifiedAt: NOW, session: codexTwp,
+  dir: '/home/me/design-system', status: 'running', startedAt: NOW - 5 * MIN, modifiedAt: NOW, session: codexDesign,
   lastLine: '', expectedMs: 9 * MIN,
   steps: [
     { name: 'generate:icons', state: 'done', durationMs: 4_000, expectedMs: 4_000 },
@@ -100,7 +100,7 @@ pulled.title = 'Sincronizar dependências'
 // A first run: nothing to compare with, so no bar value and no total.
 const first = base('proc', {
   kind: 'file', source: 'process', pid: 22900, path: 'proc:22900@1', name: 'bun run tauri build', family: 'bun run tauri build first',
-  dir: '/home/me/design-system', status: 'running', startedAt: NOW - 3 * MIN, modifiedAt: NOW, session: codexTwp, lastLine: '',
+  dir: '/home/me/design-system', status: 'running', startedAt: NOW - 3 * MIN, modifiedAt: NOW, session: codexDesign, lastLine: '',
   steps: [
     { name: 'generate:icons', state: 'done', durationMs: 4_000 },
     { name: 'build:packages', state: 'done', durationMs: 71_000 },
@@ -151,7 +151,7 @@ export default defineCheck({
         finishedCount: 16, counts: { running: 2, failed: 1, completed: 4 },
         conversations: { page: 0, pages: 1, selected: claudeCore.sessionId, options: [
           { value: claudeCore.sessionId, label: claudeCore.title },
-          { value: codexTwp.sessionId, label: codexTwp.title }
+          { value: codexDesign.sessionId, label: codexDesign.title }
         ] }
       }
     }

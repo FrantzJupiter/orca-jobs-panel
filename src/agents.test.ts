@@ -112,10 +112,10 @@ test('a command a subagent ran says which one', () => {
   const helpers = join(path.replace('.jsonl', ''), 'subagents')
   mkdirSync(helpers, { recursive: true })
   writeFileSync(join(helpers, 'agent-1.jsonl'), text(use('a', 0, 'bun run audit', 'Audit the masters')))
-  writeFileSync(join(helpers, 'agent-1.meta.json'), JSON.stringify({ agentType: 'twp-runner' }))
+  writeFileSync(join(helpers, 'agent-1.meta.json'), JSON.stringify({ agentType: 'app-runner' }))
   const audit = job('bun run audit', 1)
   describeJobs([audit], new Agents(root), [])
-  assert.deepEqual([audit.title, audit.helper, audit.session?.title], ['Audit the masters', 'twp-runner', 'Conversa'])
+  assert.deepEqual([audit.title, audit.helper, audit.session?.title], ['Audit the masters', 'app-runner', 'Conversa'])
 })
 
 test('without a transcript the job keeps its own name', () => {
@@ -128,7 +128,7 @@ test('a lookup that finds nothing is not a failure, and an exit code beats what 
   const dir = mkdtempSync(join(tmpdir(), 'out-'))
   const output = join(dir, 'a.output')
   writeFileSync(output, '✗ tracker 2m23s\nFAILED once, retried\n[exited with code 0]\n')
-  assert.equal(readOutput(job('twr up', 0, { output })).status, 'passed')
+  assert.equal(readOutput(job('app up', 0, { output })).status, 'passed')
   writeFileSync(output, '\n[exited with code 1]\n')
   assert.equal(readOutput(job('grep -r x src', 0, { output })).status, 'ended')
   assert.equal(readOutput(job('bun run build', 0, { output })).status, 'failed')
@@ -147,7 +147,7 @@ test('a script that only imports Playwright is not a test run, and the kind is r
   assert.equal(command, 'cat > a.mjs <<EOF; node a.mjs')
   const executable = '"/repo with spaces/bin/verify" --quick'
   assert.equal(commandWords(executable), 'verify --quick')
-  assert.equal(commandWords('/repo with spaces/twp/verify.sh --quick', '/repo with spaces'), 'twp/verify.sh --quick')
+  assert.equal(commandWords('/repo with spaces/tools/verify.sh --quick', '/repo with spaces'), 'tools/verify.sh --quick')
   assert.notEqual(titleOf({ name: command, family: command, command, source: 'process' }, namesForLocale('', 'pt-BR')), 'Testes e2e (Playwright)')
   assert.equal(skeleton(`node -e "import playwright" 'lint'`), 'node -e  lint')
   assert.deepEqual(

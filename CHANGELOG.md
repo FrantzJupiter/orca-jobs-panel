@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.3 - 2026-12-28
+
+- The default watched folder is now only `~/orca/jobs`. To watch a folder inside your workspaces, add
+  its relative path to the **Pastas de log** setting.
+- Removed project-specific job names.
+
 ## 0.10.2 - 2026-12-28
 
 - Running waits and lookups stay visible in collapsed conversations.

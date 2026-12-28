@@ -8,7 +8,6 @@ import type { Job } from './protocol'
 const BUILT_IN_NAMES = [
   ['ci-local', 'CI local (lint, tipos e testes)', 'Local CI (lint, types and tests)'],
   ['tauri build', 'Build do app desktop', 'Desktop app build'],
-  ['build-desktop-mcp', 'Build do app desktop + MCP', 'Desktop app + MCP build'],
   ['build-desktop', 'Build do app desktop', 'Desktop app build'],
   ['build-head', 'Build do app (HEAD)', 'App build (HEAD)'],
   ['rebuild', 'Rebuild do app', 'App rebuild'],
@@ -24,9 +23,7 @@ const BUILT_IN_NAMES = [
   ['bun test', 'Testes (bun)', 'Tests (bun)'],
   ['bun run build', 'Build (bun)', 'Build (bun)'],
   ['docker build', 'Build de imagem Docker', 'Docker image build'],
-  ['nightly', 'Rotina noturna', 'Nightly job'],
-  ['twp-pull', 'Pull do TWP', 'TWP pull'],
-  ['twp/pull', 'Pull do TWP', 'TWP pull']
+  ['nightly', 'Rotina noturna', 'Nightly job']
 ] as const
 
 export function namesForLocale(setting: string, locale: string): NameRule[] {
@@ -78,7 +75,7 @@ export function titleOf(job: Named, rules: NameRule[]): string {
   return humanize(job.source === 'process' && job.command ? commandWords(job.command, job.dir) : job.family)
 }
 
-/** `twp/fig.sh find '1544:27868' 2>&1 | head` → `twp/fig.sh find 1544:27868`: what runs, without
+/** `tools/fig.sh find '1544:27868' 2>&1 | head` → `tools/fig.sh find 1544:27868`: what runs, without
  *  where its output goes, the commands it pipes into, or the shell's quotes. */
 export function commandWords(command: string, dir?: string): string {
   const relative = dir && command.startsWith(`${dir}/`) ? command.slice(dir.length + 1) : command

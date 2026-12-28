@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "jobs-panel",
   "name": "Jobs",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "Track long commands from agents and local logs. See progress, recent output and exit status in Orca’s sidebar.",
   "repository": "https://github.com/FrantzJupiter/orca-jobs-panel",
   "license": "MIT",
@@ -27,10 +27,10 @@
       {
         "key": "dirs",
         "title": "Pastas de log",
-        "description": "Uma pasta por linha. Caminho relativo (twp/local/logs) é procurado em cada workspace aberto no Orca; ~ vale para a home; * e ? casam dentro de um trecho do caminho. Arquivos .log, .output e .txt viram jobs; uma subpasta com um log por etapa (como a do ci-local) vira um job só.",
+        "description": "Uma pasta por linha. Caminho relativo (logs) é procurado em cada workspace aberto no Orca; ~ vale para a home; * e ? casam dentro de um trecho do caminho. Arquivos .log, .output e .txt viram jobs; uma subpasta com um log por etapa (como a do ci-local) vira um job só.",
         "type": "string",
         "multiline": true,
-        "default": "twp/local/logs\n~/orca/jobs"
+        "default": "~/orca/jobs"
       },
       {
         "key": "ignore",
