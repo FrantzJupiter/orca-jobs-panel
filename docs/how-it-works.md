@@ -1,11 +1,11 @@
-# How Jobs works
+# How Longrun works
 
 What the panel reads, how it decides a job's state and where each piece of information comes from.
 
 ## Logs and run folders
 
 The folders in the `dirs` setting (`ignore` leaves out names such as an app log that never ends).
-Jobs watches `~/orca/jobs`, used by `jobrun`. Add other folders in the settings. Relative patterns resolve from each
+Longrun watches `~/orca/jobs`, used by `jobrun`. Add other folders in the settings. Relative patterns resolve from each
 open local workspace, `~/` refers to your home directory, and `*` or `?` matches within one
 path segment.
 
@@ -86,12 +86,12 @@ the exit code and failure reason when available. Codex rollouts are read from `C
 ## Search, history and language
 
 Use **All conversations** to see recent jobs across agents, or **This conversation** to pick
-a conversation. With only one conversation in history, Jobs selects it automatically.
+a conversation. With only one conversation in history, Longrun selects it automatically.
 Both views can search all retained runs by job name, command, project, agent, or failure
 reason. Search also looks at the last output line. Results are paginated, and the totals at the top
 filter the matches before paging. The panel reads full output when you open a job.
 
-The retained history includes runs in watched log folders and recent process jobs that Jobs
+The retained history includes runs in watched log folders and recent process jobs that Longrun
 observed. The header trash button clears completed jobs from history across all conversations.
 Active jobs and log files are preserved. Use **Undo** to restore the last clear.
 

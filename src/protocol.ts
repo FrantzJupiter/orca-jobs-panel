@@ -24,10 +24,30 @@ declare module 'orca' {
     /** Stops a running job's process and everything it started (SIGTERM, children first). */
     'jobs.stop': { input: { path: string }; output: { stopped: number } }
   }
+  interface PluginRequests {
+    /** Answers after `ms`: the panel's own timers fire once a second, since its window is hidden. */
+    'jobs.pause': { input: { ms: number }; output: { ok: true } }
+    /** How much of each agent's plan is used, read at most every few minutes. */
+    'usage.get': { output: { lines: UsageLine[] } }
+  }
   interface PluginPanelEvents {
     /** Posted after a watched log is written, created or removed, and every few seconds while a job runs. */
     'jobs.changed': { at: number }
   }
+}
+
+export interface UsageWindow {
+  kind: '5h' | 'week' | 'month'
+  /** Percent of the limit already used, 0–100. */
+  used: number
+  resetsAt?: number
+}
+
+export interface UsageLine {
+  id: string
+  name: string
+  agent: 'claude' | 'codex' | 'other'
+  windows: UsageWindow[]
 }
 
 export type JobFilter = 'all' | 'running' | 'failed' | 'completed'

@@ -35,7 +35,7 @@ import { isMinor, WORK_LABEL } from './command'
 import { language, translate, type Message } from './locale'
 import { about, ago, clock, duration, when } from './format'
 import { conversationId, matchesStatus } from './history'
-import type { HistoryListing, HistoryQuery, Job, JobFilter, JobListing, JobStatus, Page, Step } from './protocol'
+import type { HistoryListing, HistoryQuery, Job, JobFilter, JobListing, JobStatus, Page, Step, UsageLine, UsageWindow } from './protocol'
 
 const listing = atom<{ answer: JobListing; history: HistoryListing | null; key: string } | null>(null)
 const query = atom('')
@@ -46,7 +46,7 @@ const historyPage = atom(0)
 const conversationPage = atom(0)
 const error = atom<string | null>(null)
 let reading = 0
-let searchTimer: ReturnType<typeof setTimeout> | undefined
+let searching = 0
 const open = atom('open', '', { persist: 'plugin' })
 const tab = atom('tab', 'all', { persist: 'plugin' })
 const tail = atom<{ path: string; text: string } | null>(null)
@@ -70,6 +70,11 @@ const slide = atom(0)
 /** The `animations` setting: off, everything changes at once. */
 const animated = atom(true)
 
+/** How much of each agent's plan is used; null until the first reading. */
+const usage = atom<UsageLine[] | null>(null)
+const usageShown = atom('usage', true, { persist: 'plugin' })
+let usageTimer: ReturnType<typeof setInterval> | undefined
+
 /** Conversations whose whole name is shown, by id. */
 const named = atom<string[]>([])
 
@@ -84,17 +89,21 @@ const SLOW_FACTOR = 2
 const RETRIES = 3
 const RETRY_MS = 1_500
 const SEARCH_DELAY_MS = 180
-/** Opening and closing show one more or one less job at a time, for the first few; the rest go at once. */
+/** Opening and closing show the first few jobs one after another; the rest go with the last. */
 const CASCADE_ROWS = 6
-const CASCADE_MS = 30
 /** How long a job that ended stays in sight before it folds. */
 const ENDING_MS = 4_500
-// Orca has no transitions for a panel's boxes, so motion is a few frames that slow down as they arrive.
-const FRAME_MS = 20
-const SLIDE = [64, 46, 31, 19, 10, 4]
-// Heights no taller than the shortest running card, so what follows never moves back.
-const ENTER = [12, 34, 53, 68, 78, 84]
-const LEAVE = [42, 31, 21, 13, 6, 2]
+// Orca has no transitions for a panel's boxes, so motion is drawn frame by frame, slowing as it arrives.
+/** Just over Orca's 16 ms between renders: a render asked for sooner waits on a timer. */
+const FRAME_MS = 17
+/** No more than the panel's own margin: past it the list would need a scrolling box, which shows a scrollbar. */
+const SLIDE = { px: 12, ms: 180 }
+const CASCADE = 140
+/** No taller than the shortest running card, so what follows never moves back. */
+const ENTER = { px: 84, ms: 180 }
+const LEAVE = { px: 48, ms: 180 }
+/** How often an open panel asks for the agents' usage; the worker keeps the last reading for as long. */
+const USAGE_MS = 3 * 60_000
 /** Group of the jobs no agent could be tied to: logs without a meta.json, or commands run by hand. */
 const t = (key: Message, values?: Record<string, string | number>) => translate(env.locale, key, values)
 const whenLocal = (at: number, now: number) => when(at, now, env.locale)
@@ -103,31 +112,86 @@ const clockLocal = (at: number) => clock(at, env.locale)
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-// One timer per thing in motion; a new one for the same thing replaces it, and leaving the panel stops all.
-const motion = new Map<string, ReturnType<typeof setTimeout>>()
-
-function later(id: string, ms: number, step: () => void): void {
-  clearTimeout(motion.get(id))
-  motion.set(id, setTimeout(() => {
-    motion.delete(id)
-    step()
-  }, ms))
+// Orca runs this module in a hidden window, where Chromium fires timers once a second. What must be quick
+// waits on the worker instead, which answers after the time asked: messages are not held back.
+async function pause(ms: number): Promise<void> {
+  try {
+    await plugin.request('jobs.pause', { ms })
+  } catch {
+    // The worker is restarting: go on at once.
+  }
 }
+
+interface Play {
+  startedAt: number
+  ms: number
+  show: (progress: number) => void
+  done: () => void
+}
+/** What is moving, by name; one clock draws all of it in the same render. */
+const plays = new Map<string, Play>()
+let clockRun: Promise<void> | undefined
+let queued: (() => void)[] = []
+
+async function runClock(): Promise<void> {
+  while (plays.size > 0 || queued.length > 0) {
+    const asked = performance.now()
+    await pause(FRAME_MS)
+    // No worker to keep the pace: finish now rather than leave something halfway.
+    const unpaced = performance.now() - asked < FRAME_MS - 2
+    const actions = queued
+    queued = []
+    for (const action of actions) action()
+    for (const [id, play] of [...plays]) {
+      const spent = Math.min(1, (performance.now() - play.startedAt) / play.ms)
+      if (spent < 1 && !unpaced) {
+        play.show(1 - (1 - spent) ** 3)
+        continue
+      }
+      plays.delete(id)
+      play.done()
+    }
+  }
+}
+
+function startClock(): void {
+  clockRun ??= runClock().finally(() => {
+    clockRun = undefined
+  })
+}
+
+/** Moves something from 0 to 1, by the time spent, so a late frame never makes it last longer. */
+function play(id: string, ms: number, show: Play['show'], done: Play['done']): void {
+  if (!read(animated)) {
+    plays.delete(id)
+    done()
+    return
+  }
+  plays.set(id, { startedAt: performance.now(), ms, show, done })
+  show(0)
+  startClock()
+}
+
+/** Runs a change now, or with the next frame while something moves: between frames it would hold the render. */
+function onFrame(change: () => void): void {
+  if (!clockRun) return change()
+  queued.push(change)
+}
+
+/** Waits until nothing moves and the last render is old enough for the next to be drawn at once. */
+async function calm(): Promise<void> {
+  while (clockRun) await clockRun
+  await pause(FRAME_MS)
+}
+
+const endingTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   return Object.fromEntries(Object.entries(record).filter(([name]) => name !== key))
 }
 
-/** Shows each frame in turn, then what comes after the last. */
-function play(id: string, frames: number[], show: (frame: number) => void, done: () => void): void {
-  const [frame, ...rest] = read(animated) ? frames : []
-  if (frame === undefined) return done()
-  show(frame)
-  later(id, FRAME_MS, () => play(id, rest, show, done))
-}
-
-function resize(key: string, frames: number[], done?: () => void): void {
-  play(`height:${key}`, frames, (height) => set(heights, { ...read(heights), [key]: height }), () => {
+function resize(key: string, ms: number, height: (progress: number) => number, done?: () => void): void {
+  play(`height:${key}`, ms, (progress) => set(heights, { ...read(heights), [key]: Math.round(height(progress)) }), () => {
     set(heights, without(read(heights), key))
     done?.()
   })
@@ -143,27 +207,20 @@ function slideIn(from: 1 | -1): void {
     return
   }
   arriving = undefined
-  play('slide', SLIDE, (offset) => set(slide, from * offset), () => set(slide, 0))
+  play('slide', SLIDE.ms, (progress) => set(slide, Math.round(from * SLIDE.px * (1 - progress))), () => set(slide, 0))
 }
 
 /** Opens or closes a conversation's additional jobs as a short cascade. */
 function toggleConversation(id: string, total: number): void {
   const opening = !read(expanded).includes(id)
   set(expanded, opening ? [...read(expanded), id] : read(expanded).filter((other) => other !== id))
-  if (!read(animated)) return
   const rows = Math.min(total, CASCADE_ROWS)
-  const step = (shown: number) => {
-    if (opening ? shown >= rows : shown <= 0) {
-      set(revealed, without(read(revealed), id))
-      return
-    }
-    set(revealed, { ...read(revealed), [id]: shown })
-    later(`cascade:${id}`, CASCADE_MS, () => step(shown + (opening ? 1 : -1)))
-  }
-  clearTimeout(motion.get(`cascade:${id}`))
   // A press midway turns back from where it was.
   const from = Math.min(read(revealed)[id] ?? (opening ? 0 : rows), rows)
-  step(from + (opening ? 1 : -1))
+  const to = opening ? rows : 0
+  play(`cascade:${id}`, CASCADE, (progress) => set(revealed, { ...read(revealed), [id]: Math.ceil(from + (to - from) * progress) }), () => {
+    set(revealed, without(read(revealed), id))
+  })
 }
 
 /** Brings in the jobs that started since the last read, and keeps those that ended in sight for a moment. */
@@ -176,10 +233,14 @@ function animateChanges(before: Job[], after: Job[]): void {
   for (const { key, status, session } of after) {
     if (!key) continue
     if (status === 'running') {
-      if (!known.has(key) && !handedOver.has(conversationId(session))) resize(key, ENTER)
+      if (!known.has(key) && !handedOver.has(conversationId(session))) resize(key, ENTER.ms, (progress) => ENTER.px * progress)
     } else if (running.has(key)) {
       set(endings, { ...read(endings), [key]: true })
-      later(`ending:${key}`, ENDING_MS, () => resize(key, LEAVE, () => set(endings, without(read(endings), key))))
+      clearTimeout(endingTimers.get(key))
+      endingTimers.set(key, setTimeout(() => {
+        endingTimers.delete(key)
+        onFrame(() => resize(key, LEAVE.ms, (progress) => LEAVE.px * (1 - progress), () => set(endings, without(read(endings), key))))
+      }, ENDING_MS))
     }
   }
 }
@@ -197,12 +258,11 @@ function Entering({ job, children }: { job: Job; children: OrcaNode }) {
 
 function Sliding({ children }: { children: OrcaNode }) {
   const offset = read(slide)
-  // From the left it is held by its end, which cuts it without a scrollbar; from the right it narrows.
-  const cut = offset < 0
+  // Always as wide as the panel, so cards and bars move without changing size.
   return (
-    <Box direction="row" align="start" justify={cut ? 'end' : 'start'} scroll={cut ? 'x' : undefined}>
+    <Box direction="row" align="start" justify={offset < 0 ? 'end' : 'start'}>
       <Box width={Math.max(offset, 0)} shrink={false} />
-      <Box width={cut ? '100%' : undefined} grow={!cut} shrink={!cut} minWidth={0}>{children}</Box>
+      <Box width="100%" shrink={false} minWidth={0}>{children}</Box>
       <Box width={Math.max(-offset, 0)} shrink={false} />
     </Box>
   )
@@ -229,13 +289,15 @@ function queueSearch(value: string): void {
   set(query, value)
   set(error, null)
   set(historyPage, 0)
-  clearTimeout(searchTimer)
+  const typed = ++searching
   if (!value.trim()) void refresh()
-  else searchTimer = setTimeout(() => void refresh(), SEARCH_DELAY_MS)
+  else void pause(SEARCH_DELAY_MS).then(() => {
+    if (typed === searching) void refresh()
+  })
 }
 
 async function refresh(): Promise<void> {
-  clearTimeout(searchTimer)
+  searching++
   const serial = ++reading
   const request = historyRequest()
   const key = JSON.stringify(request)
@@ -254,6 +316,7 @@ async function refresh(): Promise<void> {
       if (!current()) return
       const history = request ? await plugin.request('jobs.history', request) : null
       const answer = history ?? await plugin.request('jobs.list')
+      await calm()
       if (!current()) return
       const previous = read(listing)
       set(listing, { answer, history, key })
@@ -275,9 +338,21 @@ async function refresh(): Promise<void> {
   }
 }
 
+async function loadUsage(): Promise<void> {
+  if (!read(usageShown)) return
+  try {
+    const { lines } = await plugin.request('usage.get')
+    await calm()
+    set(usage, lines)
+  } catch {
+    // Kept as it was; the next reading may work.
+  }
+}
+
 async function loadTail(path: string): Promise<void> {
   try {
     const { text } = await plugin.request('jobs.tail', { path, lines: 80 })
+    await calm()
     if (read(open) === path) set(tail, text.trim() ? { path, text } : null)
   } catch {
     if (read(open) === path) set(tail, null)
@@ -330,9 +405,11 @@ async function stop(job: Job): Promise<void> {
 }
 
 function toggle(path: string, isOpen: boolean): void {
-  set(open, isOpen ? path : '')
-  set(tail, null)
-  if (isOpen) void loadTail(path)
+  onFrame(() => {
+    set(open, isOpen ? path : '')
+    set(tail, null)
+    if (isOpen) void loadTail(path)
+  })
 }
 
 export function setup(ctx: PanelContext): () => void {
@@ -341,10 +418,15 @@ export function setup(ctx: PanelContext): () => void {
   ctx.subscriptions.push(settings.onDidChange(() => void readAnimated()))
   void readAnimated()
   void refresh()
+  void loadUsage()
+  usageTimer = setInterval(() => void loadUsage(), USAGE_MS)
   return () => {
-    clearTimeout(searchTimer)
-    for (const timer of motion.values()) clearTimeout(timer)
-    motion.clear()
+    searching++
+    clearInterval(usageTimer)
+    for (const timer of endingTimers.values()) clearTimeout(timer)
+    endingTimers.clear()
+    plays.clear()
+    queued = []
     reading++
   }
 }
@@ -427,8 +509,7 @@ function jobHasFailures(job: Job): boolean {
 
 function JobResult({ job, text, reason, expanded }: { job: Job; text: string; reason?: string; expanded: boolean }) {
   if (!text && !reason) return null
-  const tone = jobHasFailures(job) ? 'danger' : job.status === 'passed' ? 'success' :
-    job.status === 'running' ? 'accent' : undefined
+  const tone = jobHasFailures(job) ? 'danger' : job.status === 'passed' ? 'success' : undefined
   return (
     <Text size="xs" truncate={!expanded}>
       <Text size="xs" tone={tone} muted={!tone}>{text || t('Falhou')}</Text>
@@ -613,7 +694,7 @@ function RunningProgress({ job, now }: { job: Job; now: number }) {
         </Row>
         {remaining ? <Text size="xs" muted={!estimate?.overdue} tone={estimate?.overdue ? 'warning' : undefined}>{remaining}</Text> : null}
       </Row>
-      {percent !== undefined ? <Progress label={status} labelHidden value={percent} /> : null}
+      <Progress label={status} labelHidden value={percent ?? 0} />
       {shown.map((step) => <StepRow step={step} now={now} />)}
       {job.lastLine && job.lastLine !== current?.name ? <Text size="xs" muted truncate>{job.lastLine}</Text> : null}
     </Box>
@@ -625,8 +706,9 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
   const isOpen = read(open) === job.path
   const alert = warning(job, now)
   const counted = tallyText(job)
+  // Red belongs to jobs that ended: a script can go on after one of its steps fails.
   const failing = jobHasFailures(job)
-  const tone = failing ? 'danger' : alert || waiting || job.estimate?.overdue ? 'warning' : 'accent'
+  const tone = failing || alert || waiting || job.estimate?.overdue ? 'warning' : 'accent'
   const tooltip = [title(job), job.session?.title, job.estimate?.basis, alert || job.lastLine].filter(Boolean).join(' · ')
   return (
     <Box gap="none">
@@ -646,7 +728,8 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
         <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
           <JobIdentity job={job} mark={waiting ? '◷' : '▶'} tone={tone} expanded={isOpen} />
           <RunningProgress job={job} now={now} />
-          <JobResult job={job} text={counted} expanded={isOpen} />
+          {failing ? <Text size="xs" tone="warning" weight="medium">{t('Já teve falha, mas continua rodando')}</Text> : null}
+          {counted ? <Text size="xs" muted truncate={!isOpen}>{counted}</Text> : null}
           {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
         </Pressable>
         <StopControl job={job} />
@@ -774,7 +857,7 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
   const isExpanded = read(expanded).includes(group.id)
   const isNamed = read(named).includes(group.id)
   const agentJob = list.find((job) => job.session?.agent)
-  const toggleJobs = () => toggleConversation(group.id, additionalCount)
+  const toggleJobs = () => onFrame(() => toggleConversation(group.id, additionalCount))
   const shownCount = read(revealed)[group.id] ?? (isExpanded ? additionalCount : 0)
   return (
     <Box gap="xs">
@@ -897,7 +980,7 @@ function Notices({ problem, cleanup }: { problem: string | null; cleanup?: strin
         <Callout tone="warning" title={t('A limpeza de logs antigos falhou')}>
           <Text size="xs">{cleanup}</Text>
           <Text size="xs" muted>
-            {t('Tenta de novo sozinha. O script fica em Settings → Plugins → Jobs.')}
+            {t('Tenta de novo sozinha. O script fica em Settings → Plugins → Longrun.')}
           </Text>
         </Callout>
       ) : null}
@@ -907,6 +990,70 @@ function Notices({ problem, cleanup }: { problem: string | null; cleanup?: strin
         </Callout>
       ) : null}
     </Stack>
+  )
+}
+
+// ── Usage ──────────────────────────────────────────────────────────────────────────────────
+
+const WINDOW: Record<UsageWindow['kind'], { short: Message; long: Message }> = {
+  '5h': { short: '5h', long: 'Limite de 5 horas' },
+  week: { short: '7d', long: 'Limite semanal' },
+  month: { short: '30d', long: 'Limite mensal' }
+}
+/** From here a limit is close enough to say when it resets. */
+const NEAR_LIMIT = 80
+
+function resetText({ kind, resetsAt }: UsageWindow): string {
+  const label = t(WINDOW[kind].long)
+  if (resetsAt === undefined) return label
+  const day = resetsAt - Date.now() < 20 * 60 * 60_000 ? '' : `${new Date(resetsAt).toLocaleDateString(env.locale, { weekday: 'short', day: 'numeric' })} `
+  return t('{limit}: redefine {time}', { limit: label, time: `${day}${clockLocal(resetsAt)}` })
+}
+
+function UsageRow({ line }: { line: UsageLine }) {
+  const { icon: agentIcon } = AGENTS[line.agent]
+  const icon = line.agent === 'codex' && env.theme.colorScheme === 'light' ? 'assets/codex-light.png' : agentIcon
+  const near = line.windows.filter(({ used }) => used >= NEAR_LIMIT)
+  return (
+    <Box gap="none">
+      <Row gap="sm">
+        <Box direction="row" gap="xs" width="28%" shrink={false}>
+          <Box width={14} height={14} shrink={false}><Image src={icon} alt="" size="full" /></Box>
+          <Text size="xs" weight="medium" truncate>{line.name}</Text>
+        </Box>
+        {line.windows.map(({ kind, used }) => (
+          <Box direction="row" gap="xs" width="50%" minWidth={0}>
+            <Text size="xs" muted>{t(WINDOW[kind].short)}</Text>
+            <Box grow minWidth={0}><Progress label={`${line.name}, ${t(WINDOW[kind].long)}`} labelHidden value={used} /></Box>
+            <Box width={28} shrink={false} align="end">
+              <Text size="xs" tone={used >= 95 ? 'danger' : used >= NEAR_LIMIT ? 'warning' : undefined}>{used}%</Text>
+            </Box>
+          </Box>
+        ))}
+      </Row>
+      {near.map((window) => <Text size="xs" muted truncate>{resetText(window)}</Text>)}
+    </Box>
+  )
+}
+
+function Usage() {
+  const shown = read(usageShown)
+  const lines = read(usage)
+  const label = t(shown ? 'Esconder o uso' : 'Mostrar o uso')
+  const change = () => onFrame(() => {
+    set(usageShown, !shown)
+    if (!shown) void loadUsage()
+  })
+  return (
+    <Box gap="xs">
+      <Row justify="between" gap="sm">
+        <Text size="xs" muted weight="semibold">{t('Uso dos agentes').toLocaleUpperCase(env.locale)}</Text>
+        <IconButton icon={shown ? 'collapse' : 'expand'} label={label} tooltip={label} size="xs" onPress={change} />
+      </Row>
+      {!shown ? null : lines === null ? <Skeleton shape="text" lines={2} label={t('Lendo o uso')} />
+        : lines.length === 0 ? <Text size="xs" muted>{t('Nenhum plano pôde ser lido.')}</Text>
+          : lines.map((line) => <UsageRow line={line} />)}
+    </Box>
   )
 }
 
@@ -953,6 +1100,7 @@ export default function Panel() {
   }
   return (
     <Stack gap="md">
+      <Usage />
       <Box gap="sm">
         <Row justify="between" gap="sm">
           <Text size="xs" muted weight="semibold">{t('Atividade dos agentes').toLocaleUpperCase(env.locale)}</Text>
@@ -964,7 +1112,7 @@ export default function Panel() {
         <Grid columns={2} gap="xs">
           {filters.map(({ value, label, count, tone }) => (
             <Surface>
-              <Pressable label={`${t('Filtro')}: ${label}`} current={selected === value} onPress={() => setStatus(value)}>
+              <Pressable label={`${t('Filtro')}: ${label}`} current={selected === value} onPress={() => onFrame(() => setStatus(value))}>
                 <Row justify="between" gap="xs">
                   <Text size="xs" muted={selected !== value} weight={selected === value ? 'semibold' : undefined} truncate>{label}</Text>
                   <Box shrink={false}><Text size="sm" tone={tone} weight="semibold">{count}</Text></Box>
@@ -976,8 +1124,8 @@ export default function Panel() {
       </Box>
       <Box gap="xs">
         <Row gap="xs" wrap>
-          <Button size="xs" variant={scoped ? 'ghost' : 'solid'} onPress={() => setScope('all')}>{t('Todas as conversas')}</Button>
-          <Button size="xs" variant={scoped ? 'solid' : 'ghost'} onPress={() => setScope('conversation')}>{t('Esta conversa')}</Button>
+          <Button size="xs" variant={scoped ? 'ghost' : 'solid'} onPress={() => onFrame(() => setScope('all'))}>{t('Todas as conversas')}</Button>
+          <Button size="xs" variant={scoped ? 'solid' : 'ghost'} onPress={() => onFrame(() => setScope('conversation'))}>{t('Esta conversa')}</Button>
         </Row>
         {scoped && chosen?.options.length ? (
           <Select label={t('Escolher conversa')} labelHidden placeholder={t('Escolher conversa')} value={chosen.selected ?? ''}

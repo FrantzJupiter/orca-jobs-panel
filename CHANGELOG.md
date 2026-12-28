@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.8 - 2026-12-28
+
+- The plugin is now called **Longrun: Agent Jobs & Usage**. Its id, settings and history stay the same, and
+  the sidebar tab is still **Jobs**.
+- A usage section on top shows how much of each agent's 5-hour, weekly or monthly limit is spent, and can
+  be hidden.
+- Animations are fast: changing the filter and opening a conversation take about 0.2 s instead of seconds.
+  Cards and bars keep their width while the list slides.
+- Every running job shows its progress bar again, also without an estimate.
+- A job that goes on after one of its steps failed says so in amber. Red is only for jobs that ended.
+
 ## 0.10.7 - 2026-12-28
 
 - Changing the filter slides the list in from its side, and a job's card grows in as it starts and shrinks

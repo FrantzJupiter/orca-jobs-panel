@@ -5,6 +5,19 @@ export function language(locale: string): 'pt' | 'en' {
 
 const EN = {
   'Atividade dos agentes': 'Agent activity',
+  'Uso dos agentes': 'Agent usage',
+  'Esconder o uso': 'Hide usage',
+  'Mostrar o uso': 'Show usage',
+  'Lendo o uso': 'Reading usage',
+  'Nenhum plano pôde ser lido.': 'No plan could be read.',
+  '5h': '5h',
+  '7d': '7d',
+  '30d': '30d',
+  'Já teve falha, mas continua rodando': 'Something failed, still running',
+  'Limite de 5 horas': '5-hour limit',
+  'Limite semanal': 'Weekly limit',
+  'Limite mensal': 'Monthly limit',
+  '{limit}: redefine {time}': '{limit}: resets {time}',
   Atualizar: 'Refresh',
   'Atualizar (lido às {time})': 'Refresh (last read at {time})',
   'Buscar no histórico': 'Search history',
@@ -82,8 +95,8 @@ const EN = {
   '{count} jobs tirados da lista': '{count} jobs removed from the list',
   Desfazer: 'Undo',
   'A limpeza de logs antigos falhou': 'Could not clean up old logs',
-  'Tenta de novo sozinha. O script fica em Settings → Plugins → Jobs.':
-    'Cleanup retries automatically. The script is configured in Settings → Plugins → Jobs.',
+  'Tenta de novo sozinha. O script fica em Settings → Plugins → Longrun.':
+    'Cleanup retries automatically. The script is configured in Settings → Plugins → Longrun.',
   'Não foi possível ler os jobs': 'Could not load jobs',
   '{detail}. Toque em atualizar para tentar de novo.': '{detail}. Use Refresh to try again.',
   'Não consegui limpar ({detail}).': 'Could not clear jobs ({detail}).',

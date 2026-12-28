@@ -1,12 +1,13 @@
-# Jobs Panel
+# Longrun: Agent Jobs & Usage
 
-A sidebar for [Orca](https://github.com/stablyai/orca) that tracks the long commands your agents run:
-what is running, how far it got, how long it usually takes, and why it failed.
+A sidebar for [Orca](https://github.com/stablyai/orca) that tracks the background jobs and long commands
+your agents run: what is running, how far it got, how long it usually takes, and why it failed. Above
+them, how much of each agent's usage limits is spent.
 
 [![Release](https://img.shields.io/github/v/release/FrantzJupiter/orca-jobs-panel)](https://github.com/FrantzJupiter/orca-jobs-panel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-<img src="docs/screenshots/panel.png" width="420" alt="The Jobs panel with two running jobs under one conversation, using fictional data">
+<img src="docs/screenshots/panel.png" width="420" alt="The panel with agent usage bars and two running jobs, using fictional data">
 
 ## Features
 
@@ -15,17 +16,19 @@ what is running, how far it got, how long it usually takes, and why it failed.
 - **Grouped by conversation**, so you know who asked for each command and what it is for.
 - **Progress and time left**, estimated from earlier runs of the same command.
 - **The reason for a failure** on the card: the first failing test, type error or compiler error.
+- **Agent usage at a glance**: the 5-hour, weekly or monthly limits of Claude, Codex, Gemini and the other
+  plans Orca reads, in one compact line each. Hide it with one press.
 - **Search across the whole history**, by name, command, project, agent or failure.
 - **Status bar and notifications** that work with the panel closed.
 - **Portuguese and English**, following Orca's language.
 
 ## Install
 
-Jobs requires Orca 1.4.274 or later. In **Settings → Plugins**, search the community catalog for
-**Jobs** by **frantzjupiter**, or install from GitHub (use `orca-ide` outside an Orca terminal on Linux):
+Longrun requires Orca 1.4.274 or later. In **Settings → Plugins**, search the community catalog for
+**Longrun** by **frantzjupiter**, or install from GitHub (use `orca-ide` outside an Orca terminal on Linux):
 
 ```sh
-orca plugin install FrantzJupiter/orca-jobs-panel@v0.10.7
+orca plugin install FrantzJupiter/orca-jobs-panel@v0.10.8
 ```
 
 Review the requested access, then open **Jobs** in the right sidebar.
@@ -36,12 +39,17 @@ To track your own commands, put the included `bin/jobrun` on your PATH (needs Ba
 jobrun -- npm test
 ```
 
-Linux discovers processes through `/proc`. On macOS and Windows, Jobs tracks watched logs and run folders.
+Linux discovers processes through `/proc`. On macOS and Windows, Longrun tracks watched logs and run folders.
 
 ## Privacy
 
-Everything stays on your machine: **Jobs sends nothing over the network**. It runs as a trusted Node
-worker that reads watched log folders, Linux process metadata, and local Claude and Codex transcripts.
+Your jobs, logs and transcripts stay on your machine: **Longrun sends them nowhere**. It runs as a
+trusted Node worker that reads watched log folders, Linux process metadata, and local Claude and Codex
+transcripts.
+
+For the usage section it runs `orca account list` and, when Orca cannot read Antigravity, `agy -p /usage`,
+at most every few minutes while the panel shows it. Those tools may contact their providers with the
+accounts you already use; Longrun never reads or stores credentials. Hide the section to stop the readings.
 
 | Permission | Used for |
 | --- | --- |
@@ -51,7 +59,7 @@ worker that reads watched log folders, Linux process metadata, and local Claude 
 | `notifications:show` | Telling you when a job ends |
 
 Automatic log cleanup is off by default. To opt in, set a trusted workspace-relative script under
-**Settings → Plugins → Jobs**; Jobs runs it with `--apply`, and the script decides what to delete.
+**Settings → Plugins → Longrun**; Longrun runs it with `--apply`, and the script decides what to delete.
 Clearing the panel history only hides finished runs.
 
 ## How it works
@@ -71,9 +79,10 @@ flowchart LR
 | `src/procs.ts` | Finds the commands that are running |
 | `src/agents.ts`, `src/origin.ts` | Read agent transcripts and attach who and why to each job |
 | `src/worker.ts` | Watches folders and answers the panel (types in `src/protocol.ts`) |
+| `src/usage.ts` | Reads how much of each agent's plan is used |
 | `src/panel.tsx` | Draws the sidebar |
 
-The full rules are in [How Jobs works](docs/how-it-works.md).
+The full rules are in [How Longrun works](docs/how-it-works.md).
 
 ## Develop
 
@@ -92,7 +101,7 @@ See the [changelog](CHANGELOG.md) and [how to release](docs/releasing.md).
 
 ## Feedback
 
-Using Jobs? [Open an issue](https://github.com/FrantzJupiter/orca-jobs-panel/issues/new) and tell me
+Using Longrun? [Open an issue](https://github.com/FrantzJupiter/orca-jobs-panel/issues/new) and tell me
 what is missing or broken. Reports that it works well are welcome too.
 
 ## License

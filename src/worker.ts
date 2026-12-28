@@ -12,7 +12,8 @@ import { namesForLocale, parseNames } from './names'
 import { expandDirs, ignoreMatcher, listJobs, readTail, runKey, RUNNING_WINDOW_MS, type PastRun } from './jobs'
 import { language } from './locale'
 import { finishedNow, notice, statusBar } from './report'
-import type { HistoryListing, Job, JobListing, JobStatus } from './protocol'
+import type { HistoryListing, Job, JobListing, JobStatus, UsageLine } from './protocol'
+import { readUsage } from './usage'
 
 const DEFAULT_LIMIT = 60
 export const TICK_MS = 5_000
@@ -40,6 +41,11 @@ const FRESH_MS = 1_500
 const CLEANUP_KEY = 'cleanup-v1'
 const CLEANUP_EVERY_MS = 20 * 60 * 60_000
 const DEFAULT_WATCH = 'tauri build\ncargo build\ncargo test\nbun run build\nbuild-desktop\nci-local\nplaywright test\nvitest\ndocker build\ndocker compose build'
+
+/** A usage reading younger than this is answered again. */
+const USAGE_FRESH_MS = 150_000
+/** The longest the panel may ask to wait. */
+const PAUSE_MAX_MS = 1_000
 
 type History = Record<string, PastRun[]>
 type Snapshot = {
@@ -381,6 +387,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     return JSON.parse(JSON.stringify(answer)) as T
   }
 
+  orca.panels.handle('jobs.pause', ({ ms }) => new Promise((resolve) => {
+    setTimeout(() => resolve({ ok: true }), Math.max(0, Math.min(PAUSE_MAX_MS, ms)))
+  }))
+  let usage: { lines: UsageLine[]; readAt: number } | undefined
+  let usageRead: Promise<{ lines: UsageLine[] }> | undefined
+  orca.panels.handle('usage.get', () => {
+    if (usage && Date.now() - usage.readAt < USAGE_FRESH_MS) return Promise.resolve({ lines: usage.lines })
+    usageRead ??= readUsage().then((lines) => {
+      // A reading that failed whole keeps the last one, and is tried again at the next request.
+      if (lines.length) usage = { lines, readAt: Date.now() }
+      return { lines: usage?.lines ?? [] }
+    }).finally(() => {
+      usageRead = undefined
+    })
+    return usageRead
+  })
   orca.panels.handle('jobs.list', async () => toPanel((await readLatest()).listing))
   orca.panels.handle('jobs.history', async (query) => {
     const snapshot = await readLatest()

@@ -155,3 +155,21 @@ test('a job that starts grows in, unless animations are off', async () => {
     }
   }
 })
+
+test('a job that goes on after a step failed is not drawn as an ended failure', async () => {
+  const job: Job = {
+    ...finished('Checks', alpha), status: 'running', modifiedAt: now,
+    steps: [{ name: 'lint', state: 'done', durationMs: 1_000 }, { name: 'e2e', state: 'failed', durationMs: 2_000 }],
+    tally: { passed: 1, failed: 1, total: 2, unit: 'steps' }
+  }
+  const ui = await mount(panel, { locale: 'pt-BR', host: mockHost({ requests: {
+    'jobs.locale': { ok: true },
+    'jobs.list': { jobs: [job], dirs: ['/logs'], readAt: now, finishedCount: 0 }
+  } }) })
+  try {
+    assert.ok(ui.find({ text: 'Já teve falha, mas continua rodando' }))
+    assert.equal(ui.find({ text: '▶' })?.props.tone, 'warning')
+  } finally {
+    await ui.unmount()
+  }
+})

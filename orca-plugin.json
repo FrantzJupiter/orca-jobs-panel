@@ -1,12 +1,18 @@
 {
   "manifestVersion": 2,
   "id": "jobs-panel",
-  "name": "Jobs",
-  "version": "0.10.7",
-  "description": "Track long commands from agents and local logs. See progress, recent output and exit status in Orca’s sidebar.",
+  "name": "Longrun: Agent Jobs & Usage",
+  "version": "0.10.8",
+  "description": "Watch the background jobs and long-running commands your coding agents start: builds, tests and logs, with live progress, time left and the reason for a failure. Also shows agent usage against the usage limits of Claude, Codex, Gemini and other plans.",
+  "author": { "name": "FrantzJupiter", "url": "https://github.com/FrantzJupiter" },
+  "homepage": "https://github.com/FrantzJupiter/orca-jobs-panel#readme",
   "repository": "https://github.com/FrantzJupiter/orca-jobs-panel",
   "license": "MIT",
   "icon": "assets/jobs.png",
+  "cover": { "path": "docs/screenshots/cover.png", "alt": "Longrun beside its panel: agent usage bars and running jobs with progress, using fictional data" },
+  "screenshots": [
+    { "path": "docs/screenshots/jobs.png", "alt": "Three views of the panel with fictional data: running jobs, a job that goes on after a failed step, and a failed test run with its output", "caption": "Running jobs, a failure in progress, and what a finished job said" }
+  ],
   "engines": {
     "orca": ">=1.4.274"
   },
@@ -74,7 +80,7 @@
       {
         "key": "cleanup",
         "title": "Limpar logs antigos",
-        "description": "Desativada por padrão. Para habilitar, informe o caminho relativo de um script de confiança. O Jobs roda o script com --apply nos workspaces locais abertos ao iniciar e periodicamente. O script define quais arquivos são apagados.",
+        "description": "Desativada por padrão. Para habilitar, informe o caminho relativo de um script de confiança. O Longrun roda o script com --apply nos workspaces locais abertos ao iniciar e periodicamente. O script define quais arquivos são apagados.",
         "type": "string",
         "default": ""
       },
