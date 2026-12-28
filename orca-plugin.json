@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "jobs-panel",
   "name": "Jobs",
-  "version": "0.10.6",
+  "version": "0.10.7",
   "description": "Track long commands from agents and local logs. See progress, recent output and exit status in Orca’s sidebar.",
   "repository": "https://github.com/FrantzJupiter/orca-jobs-panel",
   "license": "MIT",
@@ -85,6 +85,13 @@
         "default": 60,
         "minimum": 1,
         "maximum": 200
+      },
+      {
+        "key": "animations",
+        "title": "Animações",
+        "description": "Movimentos curtos ao trocar de filtro, abrir conversas e quando um job entra ou sai. Desligada, tudo muda de uma vez.",
+        "type": "boolean",
+        "default": true
       }
     ],
     "commands": [

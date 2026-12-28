@@ -515,9 +515,11 @@ export function readRun(
   const planPath = join(path, PLAN)
   const plan = existsSync(planPath) ? nonEmpty(readFileSync(planPath, 'utf8')).map(stepName) : []
   const summaryPath = join(path, SUMMARY)
-  // One loose log among other files is a scratch folder, not a run.
+  // Loose logs in a folder are a run only when something says so: a plan, a summary, a meta.json, or a
+  // name of one run (`nightly-2026-12-04`). A scratch folder kept for notes and logs is not.
   const declared = plan.length > 0 || outside !== undefined || existsSync(summaryPath) || existsSync(join(path, META))
-  if (plan.length === 0 && files.length < (declared ? 1 : 2)) return undefined
+  if (!declared && familyOf(basename(path)) === basename(path)) return undefined
+  if (files.length === 0 && plan.length === 0) return undefined
   const summary = existsSync(summaryPath)
     ? { text: tailOf(summaryPath), modifiedAt: statSync(summaryPath).mtimeMs }
     : outside

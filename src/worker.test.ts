@@ -743,3 +743,12 @@ test('a cleanup script that fails is reported with its reason; one that works is
   symlinkSync(join(main, 'tools/logs-clean.sh'), join(tree, 'tools/logs-clean.sh'))
   assert.equal((await runCleanup([main, tree], 'tools/logs-clean.sh')).done.length, 1)
 })
+
+test('a scratch folder of loose logs is not a run; a folder named after one run is', () => {
+  const root = mkdtempSync(join(tmpdir(), 'scratch-'))
+  for (const name of ['audit', 'nightly-2026-12-04-1608']) {
+    mkdirSync(join(root, name))
+    for (const log of ['build.log', 'lint.log']) writeFileSync(join(root, name, log), 'built\n')
+  }
+  assert.deepEqual(listJobs([root], { limit: 10 }).map((job) => job.name), ['nightly-2026-12-04-1608'])
+})

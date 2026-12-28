@@ -22,6 +22,7 @@ import {
   Row,
   Select,
   set,
+  settings,
   Skeleton,
   Spinner,
   Stack,
@@ -60,8 +61,14 @@ const expanded = atom<string[]>([])
 
 /** How many additional jobs a conversation shows while it opens or closes, by id. */
 const revealed = atom<Record<string, number>>({})
-/** Jobs that just ended, by key: tinted by their result, then plain, then folded with the rest. */
-const endings = atom<Record<string, 'tinted' | 'plain'>>({})
+/** Jobs that just ended, by key: in sight for a moment before they fold with the rest. */
+const endings = atom<Record<string, true>>({})
+/** The height of a job's empty card while it enters or leaves, by key. */
+const heights = atom<Record<string, number>>({})
+/** How far the list is from its place while it slides in: from the right when positive. */
+const slide = atom(0)
+/** The `animations` setting: off, everything changes at once. */
+const animated = atom(true)
 
 /** Conversations whose whole name is shown, by id. */
 const named = atom<string[]>([])
@@ -80,9 +87,14 @@ const SEARCH_DELAY_MS = 180
 /** Opening and closing show one more or one less job at a time, for the first few; the rest go at once. */
 const CASCADE_ROWS = 6
 const CASCADE_MS = 30
-/** How long a job that ended stays in sight, tinted and then plain, before it folds. */
-const TINTED_MS = 4_000
-const PLAIN_MS = 700
+/** How long a job that ended stays in sight before it folds. */
+const ENDING_MS = 4_500
+// Orca has no transitions for a panel's boxes, so motion is a few frames that slow down as they arrive.
+const FRAME_MS = 20
+const SLIDE = [64, 46, 31, 19, 10, 4]
+// Heights no taller than the shortest running card, so what follows never moves back.
+const ENTER = [12, 34, 53, 68, 78, 84]
+const LEAVE = [42, 31, 21, 13, 6, 2]
 /** Group of the jobs no agent could be tied to: logs without a meta.json, or commands run by hand. */
 const t = (key: Message, values?: Record<string, string | number>) => translate(env.locale, key, values)
 const whenLocal = (at: number, now: number) => when(at, now, env.locale)
@@ -106,10 +118,39 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
   return Object.fromEntries(Object.entries(record).filter(([name]) => name !== key))
 }
 
+/** Shows each frame in turn, then what comes after the last. */
+function play(id: string, frames: number[], show: (frame: number) => void, done: () => void): void {
+  const [frame, ...rest] = read(animated) ? frames : []
+  if (frame === undefined) return done()
+  show(frame)
+  later(id, FRAME_MS, () => play(id, rest, show, done))
+}
+
+function resize(key: string, frames: number[], done?: () => void): void {
+  play(`height:${key}`, frames, (height) => set(heights, { ...read(heights), [key]: height }), () => {
+    set(heights, without(read(heights), key))
+    done?.()
+  })
+}
+
+// A list that must be read first slides in when it arrives, not while its placeholder shows.
+let arriving: 1 | -1 | undefined
+
+/** Slides the list in from the side of the filter that was pressed. */
+function slideIn(from: 1 | -1): void {
+  if (read(listing)?.key !== JSON.stringify(historyRequest())) {
+    arriving = from
+    return
+  }
+  arriving = undefined
+  play('slide', SLIDE, (offset) => set(slide, from * offset), () => set(slide, 0))
+}
+
 /** Opens or closes a conversation's additional jobs as a short cascade. */
 function toggleConversation(id: string, total: number): void {
   const opening = !read(expanded).includes(id)
   set(expanded, opening ? [...read(expanded), id] : read(expanded).filter((other) => other !== id))
+  if (!read(animated)) return
   const rows = Math.min(total, CASCADE_ROWS)
   const step = (shown: number) => {
     if (opening ? shown >= rows : shown <= 0) {
@@ -125,21 +166,46 @@ function toggleConversation(id: string, total: number): void {
   step(from + (opening ? 1 : -1))
 }
 
-/** Keeps the jobs that ended since the last read in sight for a moment. */
-function markEndings(before: Job[], after: Job[]): void {
-  const running = new Set(before.flatMap((job) => job.status === 'running' && job.key ? [job.key] : []))
-  for (const { key, status } of after) {
-    if (!key || status === 'running' || !running.has(key)) continue
-    set(endings, { ...read(endings), [key]: 'tinted' })
-    later(`ending:${key}`, TINTED_MS, () => {
-      set(endings, { ...read(endings), [key]: 'plain' })
-      later(`ending:${key}`, PLAIN_MS, () => set(endings, without(read(endings), key)))
-    })
+/** Brings in the jobs that started since the last read, and keeps those that ended in sight for a moment. */
+function animateChanges(before: Job[], after: Job[]): void {
+  const known = new Set(before.map((job) => job.key))
+  const present = new Set(after.map((job) => job.key))
+  const running = new Set(before.flatMap((job) => job.status === 'running' ? [job.key] : []))
+  // A command found as a process goes on as its log: the card changes hands, nothing starts.
+  const handedOver = new Set(before.flatMap((job) => job.status === 'running' && !present.has(job.key) ? [conversationId(job.session)] : []))
+  for (const { key, status, session } of after) {
+    if (!key) continue
+    if (status === 'running') {
+      if (!known.has(key) && !handedOver.has(conversationId(session))) resize(key, ENTER)
+    } else if (running.has(key)) {
+      set(endings, { ...read(endings), [key]: true })
+      later(`ending:${key}`, ENDING_MS, () => resize(key, LEAVE, () => set(endings, without(read(endings), key))))
+    }
   }
 }
 
-function endingOf(job: Job): 'tinted' | 'plain' | undefined {
-  return job.status === 'running' || !job.key ? undefined : read(endings)[job.key]
+function justEnded(job: Job): boolean {
+  return job.status !== 'running' && job.key !== undefined && read(endings)[job.key] === true
+}
+
+/** While a job enters or leaves, its empty card grows or shrinks in its place. Cutting the job itself
+ *  would need a scrolling box, whose scrollbar space makes the card jump sideways. */
+function Entering({ job, children }: { job: Job; children: OrcaNode }) {
+  const height = job.key === undefined ? undefined : read(heights)[job.key]
+  return height === undefined ? <Box>{children}</Box> : <Box height={height} background="card" radius="md" />
+}
+
+function Sliding({ children }: { children: OrcaNode }) {
+  const offset = read(slide)
+  // From the left it is held by its end, which cuts it without a scrollbar; from the right it narrows.
+  const cut = offset < 0
+  return (
+    <Box direction="row" align="start" justify={cut ? 'end' : 'start'} scroll={cut ? 'x' : undefined}>
+      <Box width={Math.max(offset, 0)} shrink={false} />
+      <Box width={cut ? '100%' : undefined} grow={!cut} shrink={!cut} minWidth={0}>{children}</Box>
+      <Box width={Math.max(-offset, 0)} shrink={false} />
+    </Box>
+  )
 }
 
 function selectedStatus(): JobFilter {
@@ -189,8 +255,10 @@ async function refresh(): Promise<void> {
       const history = request ? await plugin.request('jobs.history', request) : null
       const answer = history ?? await plugin.request('jobs.list')
       if (!current()) return
-      markEndings(read(listing)?.answer.jobs ?? [], answer.jobs)
+      const previous = read(listing)
       set(listing, { answer, history, key })
+      if (previous?.key === key) animateChanges(previous.answer.jobs, answer.jobs)
+      if (arriving) slideIn(arriving)
       set(error, null)
       const path = read(open)
       if (answer.jobs.some((job) => job.path === path)) await loadTail(path)
@@ -269,6 +337,9 @@ function toggle(path: string, isOpen: boolean): void {
 
 export function setup(ctx: PanelContext): () => void {
   ctx.subscriptions.push(plugin.on('jobs.changed', () => void refresh()))
+  const readAnimated = () => settings.get('animations').then((value) => set(animated, value !== false), () => undefined)
+  ctx.subscriptions.push(settings.onDidChange(() => void readAnimated()))
+  void readAnimated()
   void refresh()
   return () => {
     clearTimeout(searchTimer)
@@ -496,9 +567,9 @@ function JobIdentity({ job, mark, tone, expanded }: { job: Job; mark: string; to
   )
 }
 
-function JobFrame({ tone, active, tinted = false, children }: { tone?: Tone; active: boolean; tinted?: boolean; children: OrcaNode }) {
+function JobFrame({ tone, active, children }: { tone?: Tone; active: boolean; children: OrcaNode }) {
   return (
-    <Box direction="row" align="stretch" gap="xs" background={tinted && tone ? tone : active ? 'card' : undefined} radius="md">
+    <Box direction="row" align="stretch" gap="xs" background={active ? 'card' : undefined} radius="md">
       <Box width={2} shrink={false} border={tone ?? true} background={tone ?? 'muted'} />
       <Box gap="xs" grow minWidth={0}>{children}</Box>
     </Box>
@@ -598,7 +669,6 @@ function JobRow({ job, now }: { job: Job; now: number }) {
   if (job.status === 'running') return <RunningCard job={job} now={now} compact />
 
   const isOpen = read(open) === job.path
-  const ending = endingOf(job)
   const { mark, tone, label } = STATE[job.status]
   const statusLabel = t(label)
   const time = agoLocal(job.modifiedAt, now)
@@ -618,16 +688,13 @@ function JobRow({ job, now }: { job: Job; now: number }) {
   ].filter(Boolean).join(' · ')
 
   return (
-    <JobFrame tone={tone} active={isOpen || ending !== undefined} tinted={ending === 'tinted'}>
+    <JobFrame tone={tone} active={isOpen || justEnded(job)}>
       <Row gap="xs">
         <Box grow minWidth={0}>
           <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
             <Row gap="xs">
               <JobIdentity job={job} mark={mark} tone={tone} expanded={isOpen} />
-              <Box shrink={false} align="end" gap="none">
-                <Text size="xs" muted>{time}</Text>
-                <Text size="xs" muted>{elapsed}</Text>
-              </Box>
+              <Box shrink={false}><Text size="xs" muted>{time}</Text></Box>
             </Row>
             <JobResult job={job} text={counted} reason={reason} expanded={isOpen} />
           </Pressable>
@@ -682,7 +749,7 @@ function conversations(list: Job[]): Group[] {
     group.jobs.push(job)
     groups.set(id, group)
   }
-  const active = (group: Group) => Number(group.jobs.some((job) => job.status === 'running' || endingOf(job)))
+  const active = (group: Group) => Number(group.jobs.some((job) => job.status === 'running' || justEnded(job)))
   // By start, which never changes: by the last write, running jobs swapped places on every line.
   const newest = (group: Group) => Math.max(...group.jobs.map((job) => job.startedAt))
   return [...groups.values()].sort((a, b) => active(b) - active(a) || newest(b) - newest(a))
@@ -697,7 +764,7 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
   const finished: Job[] = []
   for (const job of list) {
     if (job.status === 'running') (isMinor(job.work) ? waiting : running).push(job)
-    else if (endingOf(job)) ended.push(job)
+    else if (justEnded(job)) ended.push(job)
     else if (job.status === 'failed') failed.push(job)
     else finished.push(job)
   }
@@ -743,9 +810,9 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
           </Pressable>
         </Surface>
       </Box>
-      {running.map((job) => <RunningCard job={job} now={now} />)}
-      {ended.map((job) => <JobRow job={job} now={now} />)}
-      {waiting.map((job) => <JobRow job={job} now={now} />)}
+      {running.map((job) => <Entering job={job}><RunningCard job={job} now={now} /></Entering>)}
+      {ended.map((job) => <Entering job={job}><JobRow job={job} now={now} /></Entering>)}
+      {waiting.map((job) => <Entering job={job}><JobRow job={job} now={now} /></Entering>)}
       {additionalCount > 0 ? (
         <Box direction="row" paddingX="xs">
           <Button size="xs" variant="ghost" onPress={toggleJobs}>
@@ -782,7 +849,7 @@ function Pagination({ page, pages, label, change }: Page & { label: Message; cha
 }
 
 function Body({ filter, list, now, browsingHistory }: { filter: JobFilter; list: Job[]; now: number; browsingHistory: boolean }) {
-  const shown = browsingHistory ? list : list.filter((job) => matchesStatus(job, filter) || (filter === 'running' && endingOf(job)))
+  const shown = browsingHistory ? list : list.filter((job) => matchesStatus(job, filter) || (filter === 'running' && justEnded(job)))
   if (shown.length === 0) {
     return (
       <EmptyState
@@ -873,11 +940,15 @@ export default function Panel() {
     set(scope, next)
     set(historyPage, 0)
     set(conversationPage, 0)
+    slideIn(next === 'conversation' ? 1 : -1)
     void refresh()
   }
   const setStatus = (next: JobFilter) => {
+    if (next === selected) return
+    const place = (filter: JobFilter) => filters.findIndex(({ value }) => value === filter)
     set(tab, next)
     set(historyPage, 0)
+    slideIn(place(next) > place(selected) ? 1 : -1)
     if (historyRequest()) void refresh()
   }
   return (
@@ -924,20 +995,22 @@ export default function Panel() {
           maxLength={240} value={read(query)} onChange={queueSearch} onSubmit={() => void refresh()} />
       </Box>
       <Notices problem={problem} cleanup={state?.answer.cleanupError} />
-      {current === null ? (
-        problem ? null : <Skeleton shape="block" label={t('Lendo os jobs')} />
-      ) : scoped && !chosen?.selected ? (
-        <EmptyState icon="agent" title={t(chosen?.options.length ? 'Escolher conversa' : 'Nenhuma conversa com jobs')}
-          description={chosen?.options.length ? t('Escolha uma conversa para ver os jobs.') : undefined} />
-      ) : (
-        <Stack gap="sm">
-          <Body filter={selected} list={list} now={now} browsingHistory={Boolean(history)} />
-          {history ? <Pagination label="Páginas de jobs" {...history} change={(page) => {
-            set(historyPage, page)
-            void refresh()
-          }} /> : null}
-        </Stack>
-      )}
+      <Sliding>
+        {current === null ? (
+          problem ? null : <Skeleton shape="block" label={t('Lendo os jobs')} />
+        ) : scoped && !chosen?.selected ? (
+          <EmptyState icon="agent" title={t(chosen?.options.length ? 'Escolher conversa' : 'Nenhuma conversa com jobs')}
+            description={chosen?.options.length ? t('Escolha uma conversa para ver os jobs.') : undefined} />
+        ) : (
+          <Stack gap="sm">
+            <Body filter={selected} list={list} now={now} browsingHistory={Boolean(history)} />
+            {history ? <Pagination label="Páginas de jobs" {...history} change={(page) => {
+              set(historyPage, page)
+              void refresh()
+            }} /> : null}
+          </Stack>
+        )}
+      </Sliding>
     </Stack>
   )
 }

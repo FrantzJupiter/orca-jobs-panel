@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.7 - 2026-12-28
+
+- Changing the filter slides the list in from its side, and a job's card grows in as it starts and shrinks
+  after it ends. Turn this off with the new **Animações** setting.
+- A job that ends keeps the panel's plain background; its result shows in the bar and the mark.
+- Finished jobs show only when they ended; how long they took is in their details.
+- A folder of loose logs is a run only with a plan, a summary, a `meta.json`, or a dated name.
+
 ## 0.10.6 - 2026-12-28
 
 - Conversations and jobs light up under the pointer, and pressing one opens or closes it.

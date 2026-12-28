@@ -125,10 +125,33 @@ test('a job that ends stays in sight before it folds', async () => {
     await ui.press({ label: 'Refresh' })
     assert.ok(ui.find({ text: 'Compiling app' }))
     assert.equal(ui.find({ text: 'Failed checkout spec' }), null)
-    assert.ok(ui.findAll({ type: 'Box' }).some((box) => box.props.background === 'success'))
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.warnings, [])
   } finally {
     await ui.unmount()
+  }
+})
+
+test('a job that starts grows in, unless animations are off', async () => {
+  for (const animations of [true, false]) {
+    const first = { ...finished('Compiling app', alpha), status: 'running' } satisfies Job
+    let jobs: Job[] = [first]
+    const ui = await mount(panel, { locale: 'en-US', host: mockHost({ settings: { animations }, requests: {
+      'jobs.locale': { ok: true },
+      'jobs.list': () => ({ jobs, dirs: ['/logs'], readAt: now, finishedCount: 0 })
+    } }) })
+    try {
+      jobs = [{ ...finished('Running checks', beta), status: 'running' }, first]
+      await ui.press({ label: 'Refresh' })
+      assert.ok(ui.find({ text: 'Compiling app' }))
+      if (!animations) assert.ok(ui.find({ text: 'Running checks' }))
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      await ui.settled()
+      assert.ok(ui.find({ text: 'Running checks' }))
+      assert.deepEqual(ui.errors, [])
+      assert.deepEqual(ui.warnings, [])
+    } finally {
+      await ui.unmount()
+    }
   }
 })
