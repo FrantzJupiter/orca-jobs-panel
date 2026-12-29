@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 - 2026-12-29
 
 - **A queue for heavy commands.** `jobrun` measures the memory each command uses and starts the next one
   only when its usual peak fits beside what is running. Light commands never wait. A command that found no
