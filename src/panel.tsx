@@ -581,13 +581,27 @@ function jobHasFailures(job: Job): boolean {
     job.steps.some((step) => step.state === 'failed')
 }
 
-function JobResult({ job, text, reason, time, expanded }: { job: Job; text: string; reason?: string; time: string; expanded: boolean }) {
-  const tone = jobHasFailures(job) ? 'danger' : job.status === 'passed' ? 'success' : undefined
+/** How a job ended: the tests or steps that failed, or all that passed, or else its state, and why on a block
+ *  of its own. */
+function JobResult({ job, label, tone, reason, expanded }: { job: Job; label: string; tone?: Tone; reason?: string; expanded: boolean }) {
+  const counts = [job.tests, job.tally].filter((tally) => tally !== undefined && tally.total > 0)
+  const counted = counts.find((tally) => tally?.failed) ?? counts[0]
+  const failed = counted?.failed
+  const text = failed
+    ? counted.unit === 'tests'
+      ? t(failed === 1 ? '{count} teste falhou' : '{count} testes falharam', { count: failed })
+      : t(failed === 1 ? '{count} falhou' : '{count} falharam', { count: failed })
+    : job.status === 'passed' && counted ? countText(counted) : label
   return (
-    <Text size="xs" truncate={!expanded}>
-      {text ? <Text size="xs" tone={tone} muted={!tone}>{text} · </Text> : null}
-      <Text size="xs" muted>{[reason, time].filter(Boolean).join(' · ')}</Text>
-    </Text>
+    <Box gap="xs">
+      <Row justify="between" gap="xs">
+        <Text size="xs" weight="semibold" tone={failed ? 'danger' : tone} muted={!failed && !tone}>{text}</Text>
+        {failed ? <Text size="xs" muted>{t('{passed} de {total} passaram', { passed: counted.passed, total: counted.total })}</Text> : null}
+      </Row>
+      {reason ? (
+        <Box background="muted" radius="sm" padding="xs"><Text size="xs" muted truncate={!expanded}>{reason}</Text></Box>
+      ) : null}
+    </Box>
   )
 }
 
@@ -708,22 +722,18 @@ function Pressable({ label, current, onPress, children }: { label: string; curre
   )
 }
 
-/** A job's name with what matters most about it on the right, and under it its kind in a badge, the rest muted
- *  and a number. */
-function JobIdentity({ job, expanded, value, tone, number }: { job: Job; expanded: boolean; value: string; tone?: Tone; number?: string }) {
+/** A job's name on a line of its own, and under it its kind in a badge, the rest muted and when it was. */
+function JobIdentity({ job, expanded, time }: { job: Job; expanded: boolean; time?: string }) {
   const { kind, details } = jobOrigin(job)
   return (
     <Box grow minWidth={0} gap="none">
-      <Box direction="row" justify="between" align="center" gap="xs">
-        <Box grow minWidth={0}><Text size="sm" weight="semibold" truncate={!expanded}>{title(job)}</Text></Box>
-        <Box shrink={false}><Text size="sm" weight="semibold" tone={tone}>{value}</Text></Box>
-      </Box>
+      <Text size="sm" weight="semibold" truncate={!expanded}>{title(job)}</Text>
       <Box direction="row" justify="between" align="center" gap="xs">
         <Box direction="row" grow minWidth={0} align="center" gap="xs">
           {kind ? <Box shrink={false}><Badge>{kind}</Badge></Box> : null}
           {details ? <Text size="xs" muted truncate>{details}</Text> : null}
         </Box>
-        {number ? <Box shrink={false}><Text size="xs" muted>{number}</Text></Box> : null}
+        {time ? <Box shrink={false}><Text size="xs" muted>{time}</Text></Box> : null}
       </Box>
     </Box>
   )
@@ -848,7 +858,6 @@ function EndlessProgress({ moving }: { moving: boolean }) {
 
 /** How long a running job still has, or why there is no saying. */
 function headline(job: Job): { value: string; tone?: Tone; number?: string } {
-  if (job.queued) return { value: t('Na fila') }
   const { estimate, steps } = job
   const { observed, hasPlan, estimated } = progressOf(job)
   const number = estimated !== undefined
@@ -857,19 +866,24 @@ function headline(job: Job): { value: string; tone?: Tone; number?: string } {
   if (!estimate) return { value: t('Sem previsão'), number }
   return estimate.overdue
     ? { value: t('Passou do previsto'), tone: 'warning', number }
-    : { value: about(estimate.remainingMs), tone: 'accent', number }
+    : { value: t('Faltam {time}', { time: about(estimate.remainingMs) }), tone: 'accent', number }
 }
 
 function RunningProgress({ job, now }: { job: Job; now: number }) {
   const { steps } = job
   const current = steps.find((step) => step.state === 'running')
   const { observed, percent } = progressOf(job)
+  const { value, tone, number } = headline(job)
   const shown = observed.slice(current ? -2 : -3)
   if (current) shown.push(current)
 
   return (
     <Box paddingX="xs" gap="xs">
       {goesRound(job) && !read(animated) ? <Spinner label={t('Em andamento, sem previsão')} labelHidden /> : null}
+      <Row justify="between" gap="xs">
+        <Text size="xs" weight="semibold" tone={tone}>{value}</Text>
+        {number ? <Text size="xs" muted>{number}</Text> : null}
+      </Row>
       {percent === undefined ? <EndlessProgress moving={goesRound(job)} /> : <Bar to={percent} />}
       {shown.map((step) => <StepRow step={step} now={now} />)}
       {job.lastLine && job.lastLine !== current?.name ? <Text size="xs" muted truncate>{job.lastLine}</Text> : null}
@@ -903,7 +917,7 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
       </Box>
       <JobFrame tones={jobTones(job, now)} active>
         <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-          <JobIdentity job={job} expanded={isOpen} {...headline(job)} />
+          <JobIdentity job={job} expanded={isOpen} />
         </Pressable>
         {/* A second target, so the progress lights up under the pointer too: the buttons above cannot be inside one. */}
         <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
@@ -963,8 +977,8 @@ function JobRow({ job, now }: { job: Job; now: number }) {
       <Row gap="xs">
         <Box grow minWidth={0}>
           <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-            <JobIdentity job={job} expanded={isOpen} value={t(short ?? label)} tone={tone} number={elapsed} />
-            <JobResult job={job} text={counted} reason={reason} time={time} expanded={isOpen} />
+            <JobIdentity job={job} expanded={isOpen} time={time} />
+            <JobResult job={job} label={t(short ?? label)} tone={tone} reason={reason} expanded={isOpen} />
           </Pressable>
         </Box>
         <Box shrink={false}>

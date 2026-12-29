@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.4 - 2026-12-29
+
+- The time left of a running job is above its bar, so its name has the whole width.
+- A finished job says how many tests or steps failed, how many passed, and why, each on its own line.
+
 ## 0.13.3 - 2026-12-29
 
 - The time left on a running job is shorter, so its name is cut less.
