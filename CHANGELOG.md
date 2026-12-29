@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.4 - 2026-12-29
 
 - Pressing a task's name only opens and closes its jobs again, without lighting them up.
 
