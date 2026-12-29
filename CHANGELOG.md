@@ -10,7 +10,8 @@
 - **`longrun hooks install`** sends the heavy commands of Claude Code and Codex through the queue on their
   own. It is optional, keeps your other hooks, and `longrun hooks uninstall` removes it.
 - Agent usage is a compact table of rings, with the time each limit resets always in sight.
-- A job without an estimate has a bar that fills again and again, instead of one that stays empty.
+- A job without an estimate has a bar that goes round, filling and then emptying from the left, instead of one
+  that stays empty.
 - The bar beside a running job has one slice for each step, coloured by its state, and each conversation has
   the same bar with one slice for each job. A job that exited well but counted failures is no longer green.
 - `jobrun` now needs Node 18 or later, instead of Bash and jq.

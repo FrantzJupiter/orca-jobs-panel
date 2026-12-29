@@ -176,11 +176,13 @@ test('a job that goes on after a step failed is not drawn as an ended failure', 
 
 interface Drawn { type: string; props?: Record<string, unknown>; children?: (Drawn | string)[] }
 
-/** The colours of each side bar, top to bottom: the slices of every box 2 px wide. */
+/** The colours of each side bar, top to bottom, with '-' for the space between two of them. */
 function sideBars(node: unknown): unknown[][] {
   if (typeof node !== 'object' || node === null) return []
   const { props, children = [] } = node as Drawn
-  if (props?.width === 2) return [children.map((slice) => typeof slice === 'string' ? slice : slice.props?.border)]
+  if (props?.width === 4) {
+    return [(children as Drawn[]).map((slice) => slice.props?.height === 1 ? '-' : (slice.children?.[0] as Drawn).props?.border)]
+  }
   return children.flatMap(sideBars)
 }
 
@@ -202,11 +204,11 @@ test('side bars show each step of a running job and each job of a conversation',
   try {
     await ui.press({ label: 'Abrir Carrinho' })
     assert.deepEqual(sideBars(ui.tree()), [
-      ['accent', 'danger', 'danger', 'success'],
-      ['success', 'accent', true],
+      ['accent', '-', 'danger', 'danger', '-', 'success'],
+      ['success', '-', 'accent', '-', true],
       ['success'],
       ['danger'],
-      ['success', 'danger', true]
+      ['success', '-', 'danger', '-', true]
     ])
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.warnings, [])
@@ -222,31 +224,36 @@ test('a long side bar keeps the share of each colour and never drops one', () =>
   assert.deepEqual(panel.slicesOf(['danger', undefined]), ['danger', undefined])
 })
 
-test('the bar of a job without an estimate fills in a loop, and only then', async () => {
-  /** The bar's value once the loop was given `passes` pauses: Orca's tests wait for a panel to come to rest. */
+test('the bar of a job without an estimate fills and empties from the left in a loop, and only then', async () => {
+  /** What the bar shows once the loop was given `passes` pauses: Orca's tests need a panel at rest to read it. */
   const barAfter = async (passes: number, job: Partial<Job>, animations = true) => {
     let pauses = 0
     const ui = await mount(panel, { locale: 'pt-BR', host: mockHost({ settings: { animations }, requests: {
       'jobs.locale': { ok: true },
       'jobs.pause': async ({ ms }: { ms: number }) => {
-        if (ms > 100 && ++pauses < passes) await new Promise((resolve) => setTimeout(resolve, ms * 0.6))
+        // Only the loop's own moments count, not the frames it waits for other renders.
+        if (ms < 40 || ++pauses < passes) await new Promise((resolve) => setTimeout(resolve, ms))
         return { ok: true as const }
       },
       'jobs.list': { jobs: [{ ...finished('Compiling app', alpha), status: 'running', modifiedAt: now, ...job }], dirs: ['/logs'], readAt: now, finishedCount: 0 }
     } }) })
     try {
+      for (let turn = 0; turn < 60 && pauses < passes; turn++) await new Promise((resolve) => setTimeout(resolve, 10))
+      // A render asked for less than 16 ms after the last one waits on a timer.
+      await new Promise((resolve) => setTimeout(resolve, 40))
       await ui.settled()
       assert.deepEqual(ui.errors, [])
       assert.deepEqual(ui.warnings, [])
-      return { value: ui.find({ type: 'Progress' })?.props.value, pauses, spins: ui.find({ type: 'Spinner' }) !== null }
+      return { bars: ui.findAll({ type: 'Progress' }).map((bar) => bar.props.value), pauses, spins: ui.find({ type: 'Spinner' }) !== null }
     } finally {
       await ui.unmount()
     }
   }
-  const values = []
-  for (const passes of [1, 2, 3, 4, 5]) values.push((await barAfter(passes, {})).value)
-  assert.deepEqual(values, [0, 30, 65, 100, 0])
-  assert.deepEqual(await barAfter(3, {}, false), { value: 0, pauses: 0, spins: true })
-  assert.deepEqual(await barAfter(3, { steps: [{ name: 'lint', state: 'done' }, { name: 'e2e', state: 'pending' }] }), { value: 50, pauses: 0, spins: false })
-  assert.equal((await barAfter(3, { status: 'passed' })).pauses, 0)
+  const bars = []
+  for (const passes of [1, 2, 3, 4, 5]) bars.push((await barAfter(passes, {})).bars)
+  // The last one is emptying: an empty stretch, then what is left of the full bar.
+  assert.deepEqual(bars, [[0], [40], [75], [100], [0, 100]])
+  assert.deepEqual(await barAfter(0, {}, false), { bars: [0], pauses: 0, spins: true })
+  assert.deepEqual(await barAfter(0, { steps: [{ name: 'lint', state: 'done' }, { name: 'e2e', state: 'pending' }] }), { bars: [50], pauses: 0, spins: false })
+  assert.equal((await barAfter(0, { status: 'passed' })).pauses, 0)
 })

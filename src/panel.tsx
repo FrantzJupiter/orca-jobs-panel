@@ -69,8 +69,8 @@ const heights = atom<Record<string, number>>({})
 const slide = atom(0)
 /** The `animations` setting: off, everything changes at once. */
 const animated = atom(true)
-/** How far the bar of a job without an estimate is in its loop: which pass, and how full. */
-const sweep = atom({ pass: 0, value: 0 })
+/** Where the bar of a job without an estimate is in its loop: which lap, how full, and how much has left from the left. */
+const sweep = atom({ lap: 0, value: 0, gone: 0 })
 
 /** How much of each agent's plan is used; null until the first reading. */
 const usage = atom<UsageLine[] | null>(null)
@@ -104,9 +104,14 @@ const CASCADE = 140
 /** No taller than the shortest running card, so what follows never moves back. */
 const ENTER = { px: 84, ms: 180 }
 const LEAVE = { px: 48, ms: 180 }
-/** The loop of a bar without an estimate. Orca slides a bar to its new value in 300 ms, so a few values a second
- *  look continuous, and each costs one render. */
-const SWEEP = { values: [0, 30, 65, 100], ms: 300, restMs: 600 }
+/** A lap of a bar without an estimate, each moment one render. Orca slides a bar to its new value by itself, but
+ *  nothing in it empties one from the left: that part goes in steps, as few as still read as movement. */
+const LAP = [
+  { value: 0, gone: 0, ms: 40 }, { value: 40, gone: 0, ms: 220 }, { value: 75, gone: 0, ms: 220 }, { value: 100, gone: 0, ms: 240 },
+  ...[14, 29, 45, 62, 80].map((gone) => ({ value: 100, gone, ms: 80 }))
+]
+/** While the user types, the loop waits: its renders would hold back the ones of each key. */
+const TYPING_MS = 400
 /** How often an open panel asks for the agents' usage; the worker keeps the last reading for as long. */
 const USAGE_MS = 3 * 60_000
 /** Group of the jobs no agent could be tied to: logs without a meta.json, or commands run by hand. */
@@ -161,6 +166,7 @@ async function runClock(): Promise<void> {
 
 function startClock(): void {
   clockRun ??= runClock().finally(() => {
+    holdSweep()
     clockRun = undefined
   })
 }
@@ -179,7 +185,10 @@ function play(id: string, ms: number, show: Play['show'], done: Play['done']): v
 
 /** Runs a change now, or with the next frame while something moves: between frames it would hold the render. */
 function onFrame(change: () => void): void {
-  if (!clockRun && !justSwept()) return change()
+  if (!clockRun && performance.now() - sweptAt >= FRAME_MS) {
+    holdSweep()
+    return change()
+  }
   queued.push(change)
   startClock()
 }
@@ -187,38 +196,51 @@ function onFrame(change: () => void): void {
 /** Waits until nothing moves and the last render is old enough for the next to be drawn at once. */
 async function calm(): Promise<void> {
   while (clockRun) await clockRun
+  holdSweep()
   await pause(FRAME_MS)
-  if (justSwept()) await pause(FRAME_MS)
+  holdSweep()
 }
 
 let sweepRun: Promise<void> | undefined
 let sweptAt = Number.NEGATIVE_INFINITY
 let isVisible = () => true
 
-/** The loop drew a moment ago: another render right now would wait on a timer. */
-function justSwept(): boolean {
-  return performance.now() - sweptAt < FRAME_MS
+let heldUntil = 0
+
+/** Keeps the loop from drawing just before or after another render: the later of the two would wait on a timer. */
+function holdSweep(ms = 2 * FRAME_MS): void {
+  heldUntil = Math.max(heldUntil, performance.now() + ms)
 }
 
 function sweeping(): boolean {
   return read(animated) && isVisible() && (read(listing)?.answer.jobs.some((job) => job.status === 'running' && progressOf(job).percent === undefined) ?? false)
 }
 
+/** Draws one moment of the loop and waits; false when the loop must stop. */
+async function sweepTo(moment: { lap: number; value: number; gone: number }, ms: number): Promise<boolean> {
+  for (let held = heldUntil - performance.now(); held > 0; held = heldUntil - performance.now()) {
+    // Never a wait so short that the clock's rounding looks like a missing worker.
+    if (!await paced(Math.max(FRAME_MS, Math.ceil(held)))) return false
+  }
+  const change = () => {
+    set(sweep, moment)
+    sweptAt = performance.now()
+  }
+  if (clockRun) queued.push(change)
+  else change()
+  return await paced(ms) && sweeping()
+}
+
+/** Waits; false when there is no worker to keep the pace. The next refresh starts the loop again. */
+async function paced(ms: number): Promise<boolean> {
+  const asked = performance.now()
+  await pause(ms)
+  return performance.now() - asked >= ms / 2
+}
+
 async function runSweep(): Promise<void> {
-  for (let step = 0; sweeping(); step = (step + 1) % SWEEP.values.length) {
-    const value = SWEEP.values[step] ?? 0
-    // A new pass is a new bar: the same one would slide back to empty.
-    const change = () => {
-      set(sweep, { pass: read(sweep).pass + (step === 0 ? 1 : 0), value })
-      sweptAt = performance.now()
-    }
-    if (clockRun) queued.push(change)
-    else change()
-    const ms = value === 100 ? SWEEP.restMs : SWEEP.ms
-    const asked = performance.now()
-    await pause(ms)
-    // No worker to keep the pace: stop here; the next refresh starts it again.
-    if (performance.now() - asked < ms / 2) return
+  for (let lap = read(sweep).lap + 1; ; lap++) {
+    for (const { value, gone, ms } of LAP) if (!await sweepTo({ lap, value, gone }, ms)) return
   }
 }
 
@@ -332,6 +354,7 @@ function historyRequest(): HistoryQuery | null {
 }
 
 function queueSearch(value: string): void {
+  holdSweep(TYPING_MS)
   set(query, value)
   set(error, null)
   set(historyPage, 0)
@@ -712,11 +735,17 @@ export function slicesOf(tones: (Tone | undefined)[]): (Tone | undefined)[] {
   return [...counts].flatMap(([tone, count]) => Array.from({ length: Math.max(1, Math.round(count / tones.length * MAX_SLICES)) }, () => tone))
 }
 
-/** The coloured bar on the left of a card, split evenly from top to bottom. */
+/** The coloured bar on the left of a card: slices from top to bottom, with a line of space where the colour changes. */
 function SideBar({ tones }: { tones: (Tone | undefined)[] }) {
+  const slices = slicesOf(tones)
+  // Orca paints a box's full colour only on its 1 px border, so a solid bar 4 px wide is two boxes side by side.
+  const line = (tone: Tone | undefined) => <Box width={2} shrink={false} border={tone ?? true} background={tone ?? 'muted'} />
   return (
-    <Box width={2} shrink={false}>
-      {slicesOf(tones).map((tone) => <Box grow border={tone ?? true} background={tone ?? 'muted'} />)}
+    <Box width={4} shrink={false}>
+      {slices.flatMap((tone, index) => [
+        index > 0 && tone !== slices[index - 1] ? <Box height={1} shrink={false} /> : null,
+        <Box direction="row" align="stretch" gap="none" grow>{line(tone)}{line(tone)}</Box>
+      ])}
     </Box>
   )
 }
@@ -768,10 +797,18 @@ function progressOf({ estimate, steps }: Job) {
   return { observed, hasPlan, estimated, percent: estimated ?? (hasPlan ? Math.round(observed.length / steps.length * 100) : undefined) }
 }
 
-/** The bar of a job with no end in sight fills from the left again and again. */
+/** The bar of a job with no end in sight goes round: it fills from the left, then empties from the left. */
 function EndlessProgress({ label }: { label: string }) {
-  const { pass, value } = read(sweep)
-  return <Progress key={`pass-${pass}`} label={label} labelHidden value={read(animated) ? value : 0} />
+  const { lap, value, gone } = read(animated) ? read(sweep) : { lap: 0, value: 0, gone: 0 }
+  return (
+    <Box direction="row" gap="none">
+      {gone > 0 ? <Box width={`${gone}%`} shrink={false}><Progress label={label} labelHidden value={0} /></Box> : null}
+      <Box grow minWidth={0}>
+        {/* A new bar each lap: the same one would slide back to empty. */}
+        <Progress key={`lap-${lap}`} label={label} labelHidden value={value} />
+      </Box>
+    </Box>
+  )
 }
 
 function RunningProgress({ job, now }: { job: Job; now: number }) {
