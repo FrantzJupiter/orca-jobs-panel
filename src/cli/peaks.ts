@@ -2,7 +2,7 @@
 // queue admits by it, so a command that proved light is never held back.
 import { readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { cleanCommand, skeleton, workOf } from '../command'
+import { bare, mayBeHeavy } from '../command'
 import { commandFamily } from '../procs'
 import { readJson, stateDir, writeJson } from './paths'
 
@@ -24,16 +24,6 @@ const MARGIN = 1.1
 /** Older runs say little about today's code; the command is measured again. */
 const FRESH_MS = 30 * 24 * 60 * 60_000
 const FAMILIES_KEPT = 400
-
-const PREFIX = /^(?:(?:\S*\/)?heavy\.sh\s+|env(?:\s+\w+=\S*)+\s+|\w+=\S*\s+|timeout\s+(?:-\S+\s+)*\d+[smhd]?\s+|nice(?:\s+-n\s*-?\d+|\s+-\d+)?\s+|nohup\s+|time\s+|command\s+)/
-const REDIRECT = /\s*(?:\d*|&)(?:>>?|<)(?:&\d|\s*[^\s;&|]+)/g
-
-/** The command itself, without what is put in front of it or where its output goes. */
-export function bare(command: string): string {
-  let text = cleanCommand(command).replace(REDIRECT, '').trim()
-  for (let next = text.replace(PREFIX, ''); next !== text; next = text.replace(PREFIX, '')) text = next
-  return text
-}
 
 /** The repository a folder is in; a linked worktree counts as the repository it came from. */
 export function repositoryOf(cwd: string): string {
@@ -83,19 +73,6 @@ export function remember(command: string, cwd: string, run: Run, passed: boolean
   if (!runs || runs === all[key]) return
   const latest = Object.entries({ ...all, [key]: runs }).sort(([, a], [, b]) => (b[0]?.at ?? 0) - (a[0]?.at ?? 0))
   writeJson(file(), Object.fromEntries(latest.slice(0, FAMILIES_KEPT)))
-}
-
-const RUNNERS = /^(?:(?:\S*\/)?(?:bunx?|npm|npx|pnpm|yarn|node|deno|cargo|go|make|just|gradlew?|mvn|pytest|vitest|jest|playwright|(?:vue-)?tsc|eslint|oxlint|vite|tauri|docker)\b|python3?\s+-m\s+pytest\b|(?:(?:ba|z)?sh\s+)?\S*\/?[\w.-]+\.sh\b)/
-/** Never ends by itself, or answers at once. */
-const NOT_A_RUN = /\s--?(?:watch|ui|help|version)\b/
-
-/** `npm run -s check` is `npm run check`. */
-const FLAGS = /\s--?[A-Za-z][\w-]*(?:=\S+)?/g
-
-/** Whether a command nobody measured yet may be heavy: a test, build or check started by its runner. */
-export function mayBeHeavy(command: string): boolean {
-  const text = bare(command)
-  return RUNNERS.test(text) && !NOT_A_RUN.test(text) && ['test', 'build', 'check'].includes(workOf(skeleton(text).replace(FLAGS, '')))
 }
 
 export interface Plan {

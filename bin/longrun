@@ -257,12 +257,73 @@ function treeMb(pid, root = "/proc") {
 var import_node_fs6 = require("node:fs");
 var import_node_path6 = require("node:path");
 
+// src/shell.ts
+var KEYWORDS = /^(?:then|do|else|elif|if|while|until|time|!|\{)(?=\s)\s*/;
+function skip(text, at) {
+  const char = text[at];
+  if (char === "'") return text.indexOf("'", at + 1) + 1 || -1;
+  if (char === "`") {
+    for (let i = at + 1; i < text.length; i++) {
+      if (text[i] === "\\") i++;
+      else if (text[i] === "`") return i + 1;
+    }
+    return -1;
+  }
+  const close = char === '"' ? '"' : text.startsWith("${", at) ? "}" : ")";
+  for (let i = at + (char === '"' || char === "(" ? 1 : 2); i < text.length; ) {
+    const here = text[i];
+    if (here === "\\") i += 2;
+    else if (here === close) return i + 1;
+    else if (here === "`" || text.startsWith("$(", i) || text.startsWith("${", i) || close !== '"' && (here === '"' || here === "'") || close === ")" && here === "(") {
+      i = skip(text, i);
+      if (i < 0) return -1;
+    } else i++;
+  }
+  return -1;
+}
+function commandsIn(text) {
+  const found = [];
+  let start = 0;
+  const cut = (end, next) => {
+    if (text.slice(start, end).trim()) found.push({ start, end });
+    start = next;
+  };
+  for (let i = 0; i < text.length; ) {
+    const char = text[i] ?? "";
+    const fresh = !text.slice(start, i).trim();
+    if (char === "\\") i += 2;
+    else if (char === "#" && (i === 0 || /[\s;&|(]/.test(text[i - 1] ?? ""))) {
+      const end = text.indexOf("\n", i);
+      cut(i, end < 0 ? text.length : end);
+      i = start;
+    } else if (text.startsWith("<<", i)) {
+      if (!text.startsWith("<<<", i)) return null;
+      i += 3;
+    } else if (char === "'" || char === '"' || char === "`" || /^(?:\$[({]|[<>]\()/.test(text.slice(i, i + 2))) {
+      i = skip(text, i);
+      if (i < 0) return null;
+    } else if (char === "(" || char === ")") {
+      if (char === "(" && !fresh) return null;
+      cut(i, i + 1);
+      i++;
+    } else if (char === "&" && (/[<>]/.test(text[i - 1] ?? "") || text[i + 1] === ">")) i++;
+    else if (/[;&|\n]/.test(char)) {
+      const length = /^(?:&&|\|\||\|&)/.test(text.slice(i, i + 2)) ? 2 : 1;
+      cut(i, i + length);
+      i += length;
+    } else i++;
+  }
+  cut(text.length, text.length);
+  return found;
+}
+
 // src/command.ts
 var MAX = 240;
 var HEREDOC = /<<-?\s*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2(?=\s*(?:\n|$))/g;
-var SETUP = /^(?:(?:cd|source|\.|export|set|mkdir)\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)(?:\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+))*\s*(?:&&|;)\s*|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|()]*)\s*(?:;|&&)?\s+|timeout\s+\d+[smh]?\s+|nice\s+-n\s+-?\d+\s+|#[^\n;]*;\s*)/;
+var HOOKED = /(?<![\w/.-])jobrun (?:--wait \d+ )?-- /g;
+var SETUP = /^(?:(?:cd|source|\.|export|set|mkdir)\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)(?:\s+(?:"[^"]*"|'[^']*'|\d*>&\d|[^\s;&|]+))*\s*(?:\|\|\s*exit(?:\s+\d+)?\s*)?(?:&&|;)\s*|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|()]*)\s*(?:;|&&)?\s+|timeout\s+\d+[smh]?\s+|nice\s+-n\s+-?\d+\s+|#[^\n;]*;\s*)/;
 function cleanCommand(text) {
-  let command = text.replace(HEREDOC, "<<$2$3").replace(/\\\n/g, " ").replace(/([|&;{(]|\b(?:do|then|else))?[ \t]*\n\s*/g, (_, before) => before ? `${before} ` : "; ").replace(/\s+/g, " ").trim().replace(/;$/, "");
+  let command = text.replace(HOOKED, "").replace(HEREDOC, "<<$2$3").replace(/\\\n/g, " ").replace(/([|&;{(]|\b(?:do|then|else))?[ \t]*\n\s*/g, (_, before) => before ? `${before} ` : "; ").replace(/\s+/g, " ").trim().replace(/;$/, "");
   for (let next = command.replace(SETUP, ""); next && next !== command; next = command.replace(SETUP, "")) command = next.trim();
   return command.slice(0, MAX);
 }
@@ -276,6 +337,8 @@ var RULES = [
   // A wait comes first: what it waits for is another job.
   ["wait", /^(?:sleep\s+\d|until\b|while\b|wait\b|tail\s+-[fF]\b)/],
   ["wait", /^for\b.*\bsleep\s+\d/],
+  // By its program: the test files it is given are only read.
+  ["check", /^(?:(?:bunx|npx|pnpm|yarn)\s+|\S*\/)?(?:biome|(?:ox|es)lint|(?:vue-)?tsc)\b/],
   ["install", /\b(?:bun|npm|pnpm|yarn)\s+(?:install|i|add|ci)\b|\bcargo fetch\b/],
   ["test", /\bplaywright test\b|\bvitest\b|\bjest\b|\b(?:bun|npm|pnpm|yarn|cargo|go)\s+(?:run\s+)?test\b|\btest:\w|\bpytest\b|\.(?:spec|test)\.[jt]sx?\b/],
   ["check", /\bci-local\b|\bfront-check\b|\b(?:ox|es)lint\b|\b(?:vue-)?tsc\b|\brun\s+(?:lint|check|typecheck|format)\b/],
@@ -285,9 +348,28 @@ var RULES = [
   ["git", /^(?:git|gh)\b/],
   ["lookup", /^(?:grep|rg|find|ls|cat|head|tail|sed\s+-n|wc|jq|which|curl|awk|ps|pgrep|df|du|stat|docker\s+(?:ps|logs|inspect))\b/]
 ];
-function workOf(command) {
-  const words = skeleton(command).trim();
+var QUEUED = /^(?:\S*\/)?(?:jobrun|longrun\s+run)\s+(?:.*?\s)??--\s+/;
+function unqueued(command) {
+  return command.replace(QUEUED, "");
+}
+function kindOf(command) {
+  const words = skeleton(unqueued(command)).trim();
   return RULES.find(([, match]) => match.test(words))?.[0] ?? "command";
+}
+var PREFIX = /^(?:(?:\S*\/)?heavy\.sh\s+|env(?:\s+\w+=\S*)+\s+|\w+=\S*\s+|timeout\s+(?:-\S+\s+)*\d+[smhd]?\s+|nice(?:\s+-n\s*-?\d+|\s+-\d+)?\s+|nohup\s+|time\s+|command\s+)/;
+var REDIRECT = /\s*(?:\d*|&)(?:>>?|<)(?:&\d|\s*[^\s;&|]+)/g;
+function bare(command) {
+  let text = cleanCommand(command).replace(REDIRECT, "").trim();
+  for (let next = text.replace(PREFIX, ""); next !== text; next = text.replace(PREFIX, "")) text = next;
+  return text;
+}
+var RUNNERS = /^(?:(?:\S*\/)?(?:bunx?|npm|npx|pnpm|yarn|node|deno|cargo|go|make|just|gradlew?|mvn|pytest|vitest|jest|playwright|(?:vue-)?tsc|eslint|oxlint|vite|tauri|docker)\b|python3?\s+-m\s+pytest\b|(?:(?:ba|z)?sh\s+)?\S*\/?[\w.-]+\.sh\b)/;
+var NOT_A_RUN = /\s--?(?:watch|ui|help|version)\b/;
+var LIGHT = /^(?:(?:bunx|npx|pnpm|yarn)\s+|\S*\/)?biome\b/;
+var FLAGS = /\s--?[A-Za-z][\w-]*(?:=\S+)?/g;
+function mayBeHeavy(command) {
+  const text = bare(command);
+  return RUNNERS.test(text) && !NOT_A_RUN.test(text) && !LIGHT.test(text) && ["test", "build", "check"].includes(kindOf(text.replace(FLAGS, "")));
 }
 
 // src/procs.ts
@@ -426,13 +508,6 @@ var KEPT = 5;
 var MARGIN = 1.1;
 var FRESH_MS = 30 * 24 * 60 * 6e4;
 var FAMILIES_KEPT = 400;
-var PREFIX = /^(?:(?:\S*\/)?heavy\.sh\s+|env(?:\s+\w+=\S*)+\s+|\w+=\S*\s+|timeout\s+(?:-\S+\s+)*\d+[smhd]?\s+|nice(?:\s+-n\s*-?\d+|\s+-\d+)?\s+|nohup\s+|time\s+|command\s+)/;
-var REDIRECT = /\s*(?:\d*|&)(?:>>?|<)(?:&\d|\s*[^\s;&|]+)/g;
-function bare(command) {
-  let text = cleanCommand(command).replace(REDIRECT, "").trim();
-  for (let next = text.replace(PREFIX, ""); next !== text; next = text.replace(PREFIX, "")) text = next;
-  return text;
-}
 function repositoryOf(cwd) {
   for (let dir = (0, import_node_path6.resolve)(cwd); ; dir = (0, import_node_path6.dirname)(dir)) {
     const git = (0, import_node_path6.join)(dir, ".git");
@@ -472,13 +547,6 @@ function remember(command, cwd, run2, passed) {
   if (!runs || runs === all[key]) return;
   const latest = Object.entries({ ...all, [key]: runs }).sort(([, a], [, b]) => (b[0]?.at ?? 0) - (a[0]?.at ?? 0));
   writeJson(file2(), Object.fromEntries(latest.slice(0, FAMILIES_KEPT)));
-}
-var RUNNERS = /^(?:(?:\S*\/)?(?:bunx?|npm|npx|pnpm|yarn|node|deno|cargo|go|make|just|gradlew?|mvn|pytest|vitest|jest|playwright|(?:vue-)?tsc|eslint|oxlint|vite|tauri|docker)\b|python3?\s+-m\s+pytest\b|(?:(?:ba|z)?sh\s+)?\S*\/?[\w.-]+\.sh\b)/;
-var NOT_A_RUN = /\s--?(?:watch|ui|help|version)\b/;
-var FLAGS = /\s--?[A-Za-z][\w-]*(?:=\S+)?/g;
-function mayBeHeavy(command) {
-  const text = bare(command);
-  return RUNNERS.test(text) && !NOT_A_RUN.test(text) && ["test", "build", "check"].includes(workOf(skeleton(text).replace(FLAGS, "")));
 }
 function planFor(command, cwd) {
   const past = known(command, cwd);
@@ -610,70 +678,12 @@ var Place = class {
 };
 
 // src/cli/rewrite.ts
-var KEYWORDS = /^(?:then|do|else|elif|if|while|until|time|!|\{)(?=\s)\s*/;
 var UNKNOWN = /^(?:case|function|select|coproc)\b/;
 var ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
 var STAYS_FIRST = /^(?:nohup|setsid|exec|command)\s+/;
-var QUEUED = /(?:^|[\s/;&|('"])(?:jobrun|longrun|heavy\.sh)(?=["'\s]|$)/;
-function skip(text, at) {
-  const char = text[at];
-  if (char === "'") return text.indexOf("'", at + 1) + 1 || -1;
-  if (char === "`") {
-    for (let i = at + 1; i < text.length; i++) {
-      if (text[i] === "\\") i++;
-      else if (text[i] === "`") return i + 1;
-    }
-    return -1;
-  }
-  const close = char === '"' ? '"' : text.startsWith("${", at) ? "}" : ")";
-  for (let i = at + (char === '"' || char === "(" ? 1 : 2); i < text.length; ) {
-    const here = text[i];
-    if (here === "\\") i += 2;
-    else if (here === close) return i + 1;
-    else if (here === "`" || text.startsWith("$(", i) || text.startsWith("${", i) || close !== '"' && (here === '"' || here === "'") || close === ")" && here === "(") {
-      i = skip(text, i);
-      if (i < 0) return -1;
-    } else i++;
-  }
-  return -1;
-}
-function commandsIn(text) {
-  const found = [];
-  let start = 0;
-  const cut = (end, next) => {
-    if (text.slice(start, end).trim()) found.push({ start, end });
-    start = next;
-  };
-  for (let i = 0; i < text.length; ) {
-    const char = text[i] ?? "";
-    const fresh = !text.slice(start, i).trim();
-    if (char === "\\") i += 2;
-    else if (char === "#" && (i === 0 || /[\s;&|(]/.test(text[i - 1] ?? ""))) {
-      const end = text.indexOf("\n", i);
-      cut(i, end < 0 ? text.length : end);
-      i = start;
-    } else if (text.startsWith("<<", i)) {
-      if (!text.startsWith("<<<", i)) return null;
-      i += 3;
-    } else if (char === "'" || char === '"' || char === "`" || /^(?:\$[({]|[<>]\()/.test(text.slice(i, i + 2))) {
-      i = skip(text, i);
-      if (i < 0) return null;
-    } else if (char === "(" || char === ")") {
-      if (char === "(" && !fresh) return null;
-      cut(i, i + 1);
-      i++;
-    } else if (char === "&" && (/[<>]/.test(text[i - 1] ?? "") || text[i + 1] === ">")) i++;
-    else if (/[;&|\n]/.test(char)) {
-      const length = /^(?:&&|\|\||\|&)/.test(text.slice(i, i + 2)) ? 2 : 1;
-      cut(i, i + length);
-      i += length;
-    } else i++;
-  }
-  cut(text.length, text.length);
-  return found;
-}
+var QUEUED2 = /(?:^|[\s/;&|('"])(?:jobrun|longrun|heavy\.sh)(?=["'\s]|$)/;
 function wrapHeavy(text, prefix, heavy) {
-  if (QUEUED.test(text)) return null;
+  if (QUEUED2.test(text)) return null;
   const commands = commandsIn(text);
   if (!commands) return null;
   let out = "";

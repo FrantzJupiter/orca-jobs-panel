@@ -23,6 +23,9 @@ const DEFAULT_LIMIT = 60
 export const TICK_MS = 5_000
 /** Durations kept per family, for logs that each run overwrites (build-head.log). */
 const KEPT = 10
+const DAY_MS = 24 * 60 * 60_000
+/** How long durations are kept after the last run: one that never repeated is no norm worth keeping. */
+const HISTORY_MS = { repeated: 30 * DAY_MS, once: 7 * DAY_MS }
 /** v2: one entry per run, so a finished log is never part of its own estimate. */
 const HISTORY_KEY = 'runs-v2'
 /** Process jobs that ended, kept so the panel still lists them: a process leaves no log behind. */
@@ -68,6 +71,16 @@ let watchers: FSWatcher[] = []
 let pending: ReturnType<typeof setTimeout> | undefined
 let ticker: ReturnType<typeof setInterval> | undefined
 let cleanupTimer: ReturnType<typeof setInterval> | undefined
+
+/** When a remembered run started, from its `runKey`. */
+const ranAt = ({ run }: PastRun) => Number(run.slice(run.lastIndexOf('@') + 1)) || 0
+
+/** The history without the commands nobody runs any more: all of it is read on every read. */
+export function withoutStale(history: History, now: number): History {
+  return Object.fromEntries(
+    Object.entries(history).filter(([, runs]) => runs.some((run) => now - ranAt(run) < (runs.length > 1 ? HISTORY_MS.repeated : HISTORY_MS.once)))
+  )
+}
 
 function uniqueByPath(jobs: Job[]): Job[] {
   return [...new Map([...jobs].reverse().map((job) => [job.path, job] as const)).values()].reverse()
@@ -170,7 +183,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       dirty = true
     }
-    if (dirty) await store(HISTORY_KEY, history)
+    if (dirty) await store(HISTORY_KEY, withoutStale(history, Date.now()))
   }
 
   // Opt-in: the user supplies a cleanup script relative to each workspace. A workspace that

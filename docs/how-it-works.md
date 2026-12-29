@@ -28,7 +28,8 @@ path segment.
 Runs of one command form a family (`ci-local.log`, `ci-local-0712.log`, `ci-local-2026-12-08-1703/`).
 The time left is the median of the same steps in up to five earlier runs of the family, or of
 their whole duration when the steps are not known. Logs that each run overwrites
-(`build-head.log`) keep their durations in the plugin's storage.
+(`build-head.log`) keep their durations in the plugin's storage, for 30 days after the last run, or 7
+when there was only one.
 
 ## Sessions, processes and `jobrun`
 
@@ -72,9 +73,11 @@ its command, project, exit code, steps and output.
   which is not expected to end).
 - **Any command an agent runs for long** (`agentSeconds`, 20 s by default, `0` turns it off) is a
   job too when it has a discoverable local shell, named by the command it was asked to run
-  (read from Claude's `eval '…'` or Codex's `-lc`, without the `cd`, `source`, `VAR=` and
-  `timeout`/`nice` in front), with its output read from the file Claude sends a background
-  command's output to. Polling loops (`sleep` with `pgrep`, `seq`, `while`) are not jobs. A shell
+  (read from Claude's `eval '…'`, in the shell's line or in the variable that hands it over, or
+  from Codex's `-lc`, without the `cd`, `source`, `VAR=` and `timeout`/`nice` in front), with its
+  output read from the file Claude sends a background command's output to. Polling loops (`sleep`
+  with `pgrep`, `seq`, `while`) are not jobs, unless the line goes on to a queued command or to a
+  test, build or check: then that is the job. A shell
   that holds a known command (`watch`) or a `jobrun` is not a second card: the known command or
   the log is the job, either way round, and a process listed through another job is never kept
   as ended.
@@ -99,7 +102,8 @@ the exit code and failure reason when available. Codex rollouts are read from `C
   the last five runs, by repository and command, in `~/.local/state/longrun/peaks.json`. A linked worktree
   counts as its repository. A run that failed can raise the peak, never lower it.
 - A command whose peak stays under 700 MB never waits. A test, build or check nobody measured yet is
-  queued and runs alone once, to be measured. Any other unknown command runs at once and is measured too.
+  queued and runs alone once, to be measured. Any other unknown command runs at once and is measured too,
+  and so does Biome, a check that takes a few MB.
 - A queued command starts when its peak fits in the memory available, minus 3 GB kept for the desktop
   (5 GB when swap is nearly full) and minus what the running ones are still expected to grow by
   (`decide` in `src/cli/queue.ts`). At most one runs for every four cores.
@@ -126,7 +130,8 @@ as written. A line it does not fully understand, such as one with a heredoc, is 
 error in the hook lets the command run as asked. When a foreground Claude call will have to wait, the hook also
 extends its time limit by up to four minutes.
 
-A queued command has no log until it starts, so the panel reads its place in the queue and shows what it waits for.
+A queued command has no log until it starts, so the panel reads its place in the queue and shows the job it
+waits for, by the title of its card.
 
 ## Search, history and language
 

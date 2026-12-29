@@ -6,7 +6,8 @@ import { about, duration, when } from './format'
 import { markQueued } from './queued'
 import { countsIn, countTests, estimate, inModelOrder, lastMeaningful, reasonOf, expandDirs, familyOf, ignoreMatcher, listJobs, median, statusOf, stepName, tallyOf } from './jobs'
 import { runCleanup } from './cleanup'
-import { closePhases, commandOf, findRunning, isWait, mergePhases, readProcs, stopTree } from './procs'
+import { isWait, mainCommand, workOf } from './command'
+import { closePhases, commandOf, findRunning, mergePhases, readProcs, stopTree } from './procs'
 import type { Job } from './protocol'
 import * as main from './worker'
 import { finishedNow, notice, statusBar } from './report'
@@ -474,10 +475,39 @@ test('the command an agent ran is read from its shell line, without the setup in
   assert.equal(commandOf(proc(claudeShell(`cd "/repo x" && source tools/env.sh && CARGO_BUILD_JOBS=3 jobrun -n b -- echo 'hi'`))), "jobrun -n b -- echo 'hi'")
   assert.equal(commandOf(proc(['bash', '-lc', 'cd /repo && bun test ./a.test.ts'])), 'bun test ./a.test.ts')
   assert.equal(commandOf(proc(['bash', '-lc', 'cd /repo; timeout 240 nice -n 19 bun test'])), 'bun test')
+  assert.equal(commandOf(proc(['bash', '-lc', 'cd "/repo x" || exit 1; source env.sh >/dev/null 2>&1; bun test'])), 'bun test')
   const heredoc = claudeShell("cd /repo; python3 - <<'EOF'\nprint(1)\nEOF").map((arg) => arg.replace(' < /dev/null', ''))
   assert.equal(commandOf(proc(heredoc)), 'python3 - <<EOF')
   assert.equal(isWait('for i in $(seq 1 50); do pgrep -f x >/dev/null || break; sleep 10; done; cat f'), true)
   assert.equal(isWait('bun test ./a.test.ts'), false)
+})
+
+test('two commands Claude hands over in a variable, whole shell line and all, keep their own names', () => {
+  const { root, proc } = fakeProc()
+  proc(10, 1, ['/home/me/.local/bin/claude'])
+  const handed = (pid: number, command: string) => {
+    proc(pid, 10, ['/bin/bash', '-c', '\\eval "\\builtin unset -v __CLAUDE_CC_COMMAND_TEXT; ${__CLAUDE_CC_COMMAND_TEXT?}"'])
+    writeFileSync(join(root, String(pid), 'environ'), `HOME=/home/me\0__CLAUDE_CC_COMMAND_TEXT=${claudeShell(command)[2]}\0`)
+  }
+  handed(11, 'cd /repo && jobrun --wait 240 -- bunx tsc --noEmit')
+  handed(12, "cd /repo && jobrun -- bunx biome check 'src/a.ts'")
+  const found = findRunning(['no-such-command'], root, undefined, { now: 1000 * 1000 + 60 * MIN, agentMinMs: 20_000 })
+  assert.deepEqual(found.map((job) => [job.command, commandWords(job.command)]), [
+    ['bunx tsc --noEmit', 'bunx tsc --noEmit'],
+    ["bunx biome check 'src/a.ts'", 'bunx biome check src/a.ts']
+  ])
+})
+
+test('a line that waits and then works is the work; one that only waits is not a job', () => {
+  const loop = "for i in $(seq 200); do ls dist >/dev/null 2>&1 && ! pgrep -f 'turbo run build' >/dev/null && break; sleep 1; done"
+  const line = `${loop}; jobrun -n types -- bunx tsc --noEmit -p . 2>&1 | tail -20; echo "exit=$?"`
+  assert.equal(mainCommand(line), 'jobrun -n types -- bunx tsc --noEmit -p . 2>&1')
+  assert.deepEqual([isWait(line), workOf(line), commandWords(line)], [false, 'check', 'bunx tsc --noEmit -p'])
+  assert.equal(isWait('until curl -s localhost:3000; do sleep 2; done; bun run test:e2e'), false)
+  // What only looks at, or tells, how the wait went is part of it.
+  for (const rest of ['', '; tail -5 build.log | cut -c1-200', '; echo ready; free -m', "; sed -n 1,9p a.test.ts"]) assert.equal(isWait(loop + rest), true, rest)
+  // A line without a wait is named and read as before.
+  assert.equal(mainCommand('git add . && bun test'), 'git add . && bun test')
 })
 
 test('any long command an agent runs is a job, named by the command; quick ones and waits are not', () => {
@@ -809,4 +839,16 @@ test('a job with a waiting place in the queue says what it waits for', () => {
   const procs = new Map([[11, { pid: 11, ppid: 10, startedAt: 0, args: [] }], [10, { pid: 10, ppid: 1, startedAt: 0, args: [] }]])
   markQueued([job], [ticket(20, 'running', 'bun run build'), ticket(11, 'waiting', 'bun test')], procs, 31_000)
   assert.deepEqual(job.queued, { since: 5, behind: 'bun run build', leftMs: 30_000 })
+  const ahead = { path: 'b', status: 'running', pid: 20, title: 'Build the shop' } as Job
+  markQueued([job, ahead], [ticket(20, 'running', 'bun run build'), ticket(11, 'waiting', 'bun test')], procs, 31_000)
+  assert.equal(job.queued?.behind, 'Build the shop')
+  assert.equal(ahead.queued, undefined)
+})
+
+test('durations of commands nobody runs any more are forgotten, sooner when they ran only once', () => {
+  const day = 24 * 60 * MIN
+  const now = 100 * day
+  const ran = (...ago: number[]) => ago.map((days) => ({ run: `proc:1@2@${now - days * day}`, ms: 1 }))
+  const kept = main.withoutStale({ 'bun test': ran(20, 40), 'node once.mjs': ran(3), 'node old.mjs': ran(8), 'bun run gone': ran(31, 32) }, now)
+  assert.deepEqual(Object.keys(kept), ['bun test', 'node once.mjs'])
 })

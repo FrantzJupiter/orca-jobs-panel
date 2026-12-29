@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.6 - 2026-12-29
+
+- Commands run by recent Claude Code versions have their own names again. They all read
+  `Source ~/.claude/shell-snapshots/…`, and shared one estimate.
+- Commands the queue holds keep the description their agent wrote, also when several start together.
+- A command that first waits for something (`until …; do sleep 5; done; bun test`) is named by what it goes on to
+  run. One that only waits still has no card.
+- `source env.sh >/dev/null 2>&1` and `cd app || exit 1` in front of a command are left out of its name.
+- A waiting job names the job ahead of it by its title, not by its command line.
+- A linter given test files is a check, not tests, and Biome no longer waits in the queue to be measured.
+- Durations of commands nobody runs any more are forgotten: after 30 days, or 7 when they ran only once.
+
 ## 0.13.5 - 2026-12-29
 
 - A finished job takes two lines until it is opened: its name, then how it ended and when.

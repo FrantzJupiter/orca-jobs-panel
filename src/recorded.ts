@@ -2,7 +2,8 @@
 // is no /proc (macOS, Windows), everything it runs. Kept apart from the worker so tests give it a home folder.
 import { basename } from 'node:path'
 import type { Agents, Recorded } from './agents'
-import { commandFamily, isWait } from './procs'
+import { isWait } from './command'
+import { commandFamily } from './procs'
 import type { Job } from './protocol'
 
 /** How far back the first read looks: today's work, not a history nobody asked for. */

@@ -6,11 +6,13 @@ import { answer } from './hook'
 import { lineFor, withHook } from './install'
 import { parseRun } from './main'
 import { readMemory, treeMb, type Memory } from './memory'
-import { bare, keyOf, knownOf, mayBeHeavy, repositoryOf, withRun } from './peaks'
+import { bare, cleanCommand, mayBeHeavy, workOf } from '../command'
+import { keyOf, knownOf, repositoryOf, withRun } from './peaks'
 import { ceilingMb } from './cap'
 import { reportText } from './journal'
 import { decide, growthMb, reservationMb, type Ticket } from './queue'
-import { commandsIn, wrapHeavy } from './rewrite'
+import { wrapHeavy } from './rewrite'
+import { commandsIn } from '../shell'
 import { adviceFor } from './status'
 
 const memory = (over: Partial<Memory> = {}): Memory =>
@@ -100,6 +102,11 @@ test('only a test, build or check started by its runner may be heavy', () => {
     assert.equal(mayBeHeavy(command), false, command)
 })
 
+test('a linter given test files is a check, and one known to be light never waits to be measured', () => {
+  assert.deepEqual(['bunx biome check a.test.tsx', 'jobrun -- npx eslint a.spec.ts', 'bun test a.test.ts'].map(workOf), ['check', 'check', 'test'])
+  assert.deepEqual(['bunx biome check a.test.tsx', 'node_modules/.bin/biome ci .', 'npx eslint a.spec.ts'].map(mayBeHeavy), [false, false, true])
+})
+
 const wrap = (text: string) => wrapHeavy(text, 'jobrun -- ', mayBeHeavy)
 
 test('only the heavy commands of a line go through the queue', () => {
@@ -182,4 +189,15 @@ test('the report counts waits, short estimates and commands the ceiling ended', 
   assert.match(text, /Waited: 1 runs/)
   assert.match(text, /set aside: 1/)
   assert.match(text, /ceiling: 1\n.*3\.0 GB {2}bun run build/)
+})
+
+test('a line the hook changed is still read as the one the agent wrote down', () => {
+  const loop = `until ls ${'dist/'.repeat(38)}; do sleep 1; done`
+  for (const command of ['cd app && bun run build 2>&1 | tail -5', `${loop}; bun run check; bun run build`])
+    for (const run_in_background of [true, false]) {
+      const changed = answer('claude', { tool_name: 'Bash', cwd: '/repo', tool_input: { command, run_in_background } }, () => true)
+      const { updatedInput } = changed?.hookSpecificOutput as { updatedInput: { command: string } }
+      assert.match(updatedInput.command, /jobrun/)
+      assert.equal(cleanCommand(updatedInput.command), cleanCommand(command))
+    }
 })

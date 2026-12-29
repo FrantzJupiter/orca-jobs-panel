@@ -4,7 +4,7 @@
 // and nothing is found. Kept apart from the worker so tests run it on a fake /proc.
 import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { cleanCommand } from './command'
+import { cleanCommand, isWait } from './command'
 import type { Job, Session, Step } from './protocol'
 
 /** Kernel ticks per second; 100 on every Linux the host runs on. */
@@ -163,7 +163,7 @@ export function describe(proc: Proc): string {
  *  so the command is the one followed by `pwd -P`. */
 const CLAUDE_EVAL = /\beval '((?:[^']|'"'"')*)'(?=\s*(?:<\s*\/dev\/null\s*)?&&\s*pwd -P)/g
 const ANY_EVAL = /(?<![\w'])eval '((?:[^']|'"'"')*)'/g
-/** Newer versions hand the command over in a variable, and the shell line only evaluates it. */
+/** Newer versions hand that line over in a variable, and the shell only evaluates it. */
 const CLAUDE_COMMAND_ENV = '__CLAUDE_CC_COMMAND_TEXT'
 /** The agent's conversation, as it tells the commands it runs. */
 const SESSION_ENV = { claude: 'CLAUDE_CODE_SESSION_ID', codex: 'CODEX_THREAD_ID' }
@@ -188,25 +188,21 @@ function envOf(root: string, pid: number, names: string[]): Record<string, strin
   return found
 }
 
-/** What an agent asked its shell to run, without the wrapper around it or the setup in front. */
-export function commandOf(proc: Proc, root = '/proc'): string {
-  const [program = ''] = proc.args
-  const body = bodyOf(proc)
-  let command = [basename(program), ...proc.args.slice(1)].join(' ')
-  if (body) {
-    let evals = [...body.matchAll(CLAUDE_EVAL)]
-    // A line that ends another way (a command that leaves something in the background).
-    if (evals.length === 0 && body.includes('/shell-snapshots/')) evals = [...body.matchAll(ANY_EVAL)]
-    command = evals.length ? (evals.at(-1)?.[1] ?? body).replaceAll(`'"'"'`, "'") : body
-  }
-  if (command.includes(CLAUDE_COMMAND_ENV)) command = envOf(root, proc.pid, [CLAUDE_COMMAND_ENV])[CLAUDE_COMMAND_ENV] ?? command
-  return cleanCommand(command)
+/** The command inside the line Claude gives its shell; any other line is the command. */
+function evaluated(line: string): string {
+  let evals = [...line.matchAll(CLAUDE_EVAL)]
+  // A line that ends another way (a command that leaves something in the background).
+  if (evals.length === 0 && line.includes('/shell-snapshots/')) evals = [...line.matchAll(ANY_EVAL)]
+  return evals.at(-1)?.[1]?.replaceAll(`'"'"'`, "'") ?? line
 }
 
-/** An agent polling for something else to finish (`while pgrep …; do sleep 10; done`): the
- *  thing it waits on is the job, the loop is not another one. */
-export function isWait(command: string): boolean {
-  return /\bsleep\s+\d/.test(command) && /\b(pgrep|seq|while|until)\b/.test(command)
+/** What an agent asked its shell to run, without the wrapper around it or the setup in front. */
+export function commandOf(proc: Proc, root = '/proc'): string {
+  const body = bodyOf(proc)
+  if (!body) return cleanCommand([basename(proc.args[0] ?? ''), ...proc.args.slice(1)].join(' '))
+  // The variable may hold the command alone, or the whole line around it.
+  const handed = body.includes(CLAUDE_COMMAND_ENV) ? envOf(root, proc.pid, [CLAUDE_COMMAND_ENV])[CLAUDE_COMMAND_ENV] : undefined
+  return cleanCommand(evaluated(handed ?? body))
 }
 
 const RUNNERS = new Set(['bun', 'npm', 'pnpm', 'yarn'])

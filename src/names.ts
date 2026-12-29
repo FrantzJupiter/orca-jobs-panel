@@ -1,6 +1,6 @@
 // Readable titles for jobs: a log called `unit-parallel2-2026-12-09.log` or a process called
 // `bun run tauri build --no-bundle` is shown as what it does. The rules are the `names` setting.
-import { cleanCommand, skeleton, WORK_LABEL, workOf, type Work } from './command'
+import { cleanCommand, mainCommand, skeleton, unqueued, WORK_LABEL, workOf, type Work } from './command'
 import { language } from './locale'
 import type { Job } from './protocol'
 
@@ -57,7 +57,7 @@ type Named = Pick<Job, 'name' | 'family' | 'command' | 'source'> & { dir?: strin
 
 /** The rule that names a job, by the words that run: a path inside quoted code names nothing. */
 export function ruleOf(job: Named, rules: NameRule[]): string | undefined {
-  const words = skeleton(job.command ?? '')
+  const words = skeleton(mainCommand(job.command ?? ''))
   const haystack = (job.source === 'process' ? words || job.name : `${job.family} ${words} ${job.name}`).toLowerCase()
   return rules.find(([match]) => haystack.includes(match))?.[1]
 }
@@ -76,8 +76,10 @@ export function titleOf(job: Named, rules: NameRule[]): string {
 }
 
 /** `tools/fig.sh find '1544:27868' 2>&1 | head` → `tools/fig.sh find 1544:27868`: what runs, without
- *  where its output goes, the commands it pipes into, or the shell's quotes. */
-export function commandWords(command: string, dir?: string): string {
+ *  what it waits for first, the queue it goes through, where its output goes, the commands it pipes
+ *  into, or the shell's quotes. */
+export function commandWords(line: string, dir?: string): string {
+  const command = unqueued(mainCommand(line))
   const relative = dir && command.startsWith(`${dir}/`) ? command.slice(dir.length + 1) : command
   const named = relative.replace(/^("[^"]+"|'[^']+'|[^\s]+)(?=\s|$)/, (program) => {
     const path = program.replace(/^["']|["']$/g, '')
