@@ -3,10 +3,10 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { crc32, deflateSync } from 'node:zlib'
 
-const SIZE = 54
+const SIZE = 78
 const SAMPLES = 4
-const RADIUS = 21.5
-const HALF_STROKE = 4
+const RADIUS = 34
+const HALF_STROKE = 4.5
 const STEP = 2
 const TRACK = [128, 136, 150, 0.28]
 const colour = (used) => (used >= 95 ? [229, 72, 77, 1] : used >= 80 ? [221, 141, 36, 1] : [84, 137, 245, 1])
