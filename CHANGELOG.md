@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.1 - 2026-12-29
 
 - The usage section and `longrun status` show what is left of each limit, not what is spent. Rings empty as a
   limit runs out, and turn amber with 20% left and red with 5%.
