@@ -186,7 +186,7 @@ function sideBars(node: unknown): unknown[][] {
   return children.flatMap(sideBars)
 }
 
-test('side bars show each step of a running job and each job of a conversation', async () => {
+test('side bars show each step of a job, and the name of its conversation has none', async () => {
   const running: Job = {
     ...finished('Checks', alpha), status: 'running', startedAt: now - 10_000, modifiedAt: now,
     steps: [{ name: 'lint', state: 'done' }, { name: 'types', state: 'running' }, { name: 'e2e', state: 'pending' }]
@@ -204,7 +204,6 @@ test('side bars show each step of a running job and each job of a conversation',
   try {
     await ui.press({ label: 'Abrir Carrinho' })
     assert.deepEqual(sideBars(ui.tree()), [
-      ['accent', '-', 'danger', 'danger', '-', 'success'],
       ['success', '-', 'accent', '-', true],
       ['success'],
       ['danger'],

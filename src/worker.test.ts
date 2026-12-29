@@ -5,7 +5,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { about, duration, when } from './format'
 import { countsIn, countTests, estimate, inModelOrder, lastMeaningful, reasonOf, expandDirs, familyOf, ignoreMatcher, listJobs, median, statusOf, stepName, tallyOf } from './jobs'
 import { runCleanup } from './cleanup'
-import { closePhases, commandOf, findRunning, isWait, mergePhases, stopTree } from './procs'
+import { closePhases, commandOf, findRunning, isWait, mergePhases, readProcs, stopTree } from './procs'
 import type { Job } from './protocol'
 import * as main from './worker'
 import { finishedNow, notice, statusBar } from './report'
@@ -768,4 +768,36 @@ test('one request paces a whole animation, and a panel that asks midway joins it
   } finally {
     await worker.deactivate()
   }
+})
+
+test('the commands of one agent call are one job, with a step for each', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jobs-call-'))
+  const at = Date.now() - 60_000
+  const session = { id: 'claude:1', label: 'Claude · core', agent: 'claude' }
+  const write = (name: string, command: string, startedAt: number, exitCode: number | undefined, shell: { pid: number; startedAt: number }) => {
+    writeFileSync(join(dir, `${name}.log`), `${command} said this\n`)
+    writeFileSync(join(dir, `${name}.log.meta.json`), JSON.stringify({ session, shell, command, cwd: dir, pid: 999_999_999, startedAt, exitCode }))
+  }
+  const over = { pid: 999_999_998, startedAt: at }
+  write('one', 'bun test a', at, 0, over)
+  write('two', 'bun run lint', at + 1000, 1, over)
+  // The same pid at another time is another call.
+  write('other', 'bun test b', at, 0, { pid: 999_999_998, startedAt: at - 3_600_000 })
+  const jobs = listJobs([dir], { limit: 9 })
+  assert.equal(jobs.length, 2)
+  const call = jobs.find((job) => job.logs)
+  assert.deepEqual(call?.steps.map((step) => step.state).sort(), ['done', 'failed'])
+  assert.equal(call?.status, 'failed')
+  assert.equal(call?.exitCode, 1)
+
+  // Between two commands the shell still runs, and so does the job.
+  const alone = mkdtempSync(join(tmpdir(), 'jobs-call-'))
+  const own = readProcs().get(process.pid)
+  if (!own) return
+  writeFileSync(join(alone, 'one.log'), 'x\n')
+  writeFileSync(join(alone, 'one.log.meta.json'), JSON.stringify({ session, shell: { pid: own.pid, startedAt: own.startedAt }, command: 'bun test a', pid: 999_999_999, startedAt: at, exitCode: 0 }))
+  const [going] = listJobs([alone], { limit: 9 })
+  assert.equal(going?.status, 'running')
+  assert.equal(going?.pid, own.pid)
+  assert.equal(going?.exitCode, undefined)
 })

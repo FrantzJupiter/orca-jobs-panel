@@ -148,7 +148,7 @@ function bodyOf(proc: Proc): string | undefined {
   return undefined
 }
 
-function isWrapper(proc: Proc): boolean {
+export function isWrapper(proc: Proc): boolean {
   return bodyOf(proc) !== undefined
 }
 

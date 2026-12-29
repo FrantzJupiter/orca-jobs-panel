@@ -2,6 +2,7 @@
 // A write to any log posts jobs.changed, at most once a second, so an open panel re-reads it;
 // while a job runs it also posts every TICK_MS, so progress and the estimate keep moving.
 import { existsSync, watch, type FSWatcher } from 'node:fs'
+import { basename } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { runCleanup } from './cleanup'
 import { alive, closePhases, findRunning, jobOf, mergePhases, readProcs, stopTree } from './procs'
@@ -474,7 +475,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('jobs.stop', async ({ path }) => {
     const job = listed.get(path)
     if (!job || job.status !== 'running' || job.pid === undefined) throw Object.assign(new Error('Not a running job with a process'), { code: 'not_stoppable' })
-    const stopped = stopTree(job.pid, job.startedAt)
+    const stopped = stopTree(job.pid, job.shell?.pid === job.pid ? job.shell.startedAt : job.startedAt)
     if (stopped > 0) cancelled.add(path)
     last = undefined
     changed()
@@ -502,7 +503,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     // Only logs in the watched folders: the panel never reads an arbitrary file.
     const inside = (await dirs()).some((dir) => path.startsWith(`${dir}/`) && !path.includes('/../'))
     if (!inside) throw Object.assign(new Error('Not a watched log'), { code: 'not_watched' })
-    return readTail(path, Math.min(Math.max(lines, 1), 400))
+    const count = Math.min(Math.max(lines, 1), 400)
+    const logs = listed.get(path)?.logs
+    if (!logs) return readTail(path, count)
+    // A call of several commands: their outputs one after the other, as the agent read them.
+    const text = logs.flatMap((log) => {
+      try {
+        return [readTail(log, count).text]
+      } catch {
+        // Cleaned up since the list was read.
+        return []
+      }
+    }).filter(Boolean).join('\n')
+    return { text: text.split('\n').slice(-count).join('\n'), file: basename(path) }
   })
   // The first read sets what later reads compare with, and the status bar, without waiting a tick.
   void read().catch(() => undefined)

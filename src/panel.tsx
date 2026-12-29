@@ -710,7 +710,7 @@ function Pressable({ label, current, onPress, children }: { label: string; curre
   )
 }
 
-function JobIdentity({ job, mark, tone, expanded }: { job: Job; mark: string; tone?: Tone; expanded: boolean }) {
+function JobIdentity({ job, mark, tone, expanded, since }: { job: Job; mark: string; tone?: Tone; expanded: boolean; since?: OrcaNode }) {
   const { metadata } = jobOrigin(job)
   return (
     <Box grow minWidth={0} gap="none">
@@ -718,7 +718,7 @@ function JobIdentity({ job, mark, tone, expanded }: { job: Job; mark: string; to
         <StatusMark mark={mark} tone={tone} />
         <Text size="sm" weight="semibold" truncate={!expanded}>{title(job)}</Text>
       </Row>
-      {metadata ? <Text size="xs" muted truncate>{metadata}</Text> : null}
+      {metadata || since ? <Text size="xs" muted truncate>{metadata}{metadata && since ? ' · ' : ''}{since}</Text> : null}
     </Box>
   )
 }
@@ -873,32 +873,29 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
   const failing = jobHasFailures(job)
   const tone = jobTone(job, now)
   const tooltip = [title(job), job.session?.title, job.estimate?.basis, alert || job.lastLine].filter(Boolean).join(' · ')
+  const since = <Text size="xs" muted>{waiting ? `${t('Em espera')} · ` : `${t('Iniciou')} `}<RelativeTime at={job.startedAt} /></Text>
   return (
-    <Box gap="none">
-      <Box direction="row" justify="between" align="center" gap="xs" paddingX="sm">
-        <Row gap="xs">
-          {waiting ? <Text size="xs" tone={tone} weight="medium">{t('Em espera')}</Text> : null}
-          <Text size="xs" muted>{waiting ? '' : `${t('Iniciou')} `}<RelativeTime at={job.startedAt} /></Text>
-        </Row>
+    <JobFrame tones={jobTones(job, now)} active>
+      <Row gap="xs">
+        <Box grow minWidth={0}>
+          <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
+            <JobIdentity job={job} mark={waiting ? '◷' : '▶'} tone={tone} expanded={isOpen} since={since} />
+          </Pressable>
+        </Box>
         <Box direction="row" gap="none" shrink={false}>
           {job.pid !== undefined && (!compact || isOpen) ? (
             <IconButton icon="stop" label={t('Parar')} tooltip={t('Parar')} size="xs" tone="danger" onPress={() => onFrame(() => set(confirming, job.path))} />
           ) : null}
           <IconButton icon={isOpen ? 'collapse' : 'expand'} label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: title(job) })} tooltip={tooltip} size="xs" onPress={() => toggle(job.path, !isOpen)} />
         </Box>
-      </Box>
-      <JobFrame tones={jobTones(job, now)} active>
-        <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-          <JobIdentity job={job} mark={waiting ? '◷' : '▶'} tone={tone} expanded={isOpen} />
-          <RunningProgress job={job} now={now} />
-          {failing ? <Text size="xs" tone="warning" weight="medium">{t('Já teve falha, mas continua rodando')}</Text> : null}
-          {counted ? <Text size="xs" muted truncate={!isOpen}>{counted}</Text> : null}
-          {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
-        </Pressable>
-        <StopControl job={job} />
-        {isOpen ? <Details job={job} now={now} /> : null}
-      </JobFrame>
-    </Box>
+      </Row>
+      <RunningProgress job={job} now={now} />
+      {failing ? <Text size="xs" tone="warning" weight="medium">{t('Já teve falha, mas continua rodando')}</Text> : null}
+      {counted ? <Text size="xs" muted truncate={!isOpen}>{counted}</Text> : null}
+      {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
+      <StopControl job={job} />
+      {isOpen ? <Details job={job} now={now} /> : null}
+    </JobFrame>
   )
 }
 
@@ -1001,6 +998,16 @@ function conversations(list: Job[]): Group[] {
   return [...groups.values()].sort((a, b) => active(b) - active(a) || newest(b) - newest(a))
 }
 
+/** A task's jobs, a little to the right of its name: the name is a heading, and the cards belong to it. */
+function Indented({ children }: { children: OrcaNode }) {
+  return (
+    <Box direction="row" align="stretch" gap="none">
+      <Box width={10} shrink={false} />
+      <Box grow minWidth={0} gap="xs">{children}</Box>
+    </Box>
+  )
+}
+
 function Conversation({ group, now, browsingHistory }: { group: Group; now: number; browsingHistory: boolean }) {
   const { jobs: list } = group
   const running: Job[] = []
@@ -1021,8 +1028,6 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
   const isNamed = read(named).includes(group.id)
   const agentJob = list.find((job) => job.session?.agent)
   const toggleJobs = () => onFrame(() => toggleConversation(group.id, additionalCount))
-  // By start, newest first: each job keeps its place in the bar and only its colour changes.
-  const tones = [...list].sort((a, b) => b.startedAt - a.startedAt || a.path.localeCompare(b.path)).map((job) => jobTone(job, now))
   const shownCount = read(revealed)[group.id] ?? (isExpanded ? additionalCount : 0)
   return (
     <Box gap="xs">
@@ -1048,41 +1053,38 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
           </Box>
         </Box>
         <Surface>
-          <Box direction="row" align="stretch">
-            <SideBar tones={tones} />
-            <Box grow minWidth={0}>
-              <Pressable label={group.title} onPress={additionalCount > 0 ? toggleJobs : undefined}>
-                <Box gap="none">
-                  <Text weight="semibold" truncate={!isNamed}>{group.title}</Text>
-                  {agentJob ? (
-                    <AgentLine job={agentJob} detail={agentJob.session?.label.split(' · ')[1]} />
-                  ) : list[0] ? <AgentLine job={list[0]} name={group.from} /> : null}
-                </Box>
-              </Pressable>
+          <Pressable label={group.title} onPress={additionalCount > 0 ? toggleJobs : undefined}>
+            <Box gap="none">
+              <Text weight="semibold" truncate={!isNamed}>{group.title}</Text>
+              {agentJob ? (
+                <AgentLine job={agentJob} detail={agentJob.session?.label.split(' · ')[1]} />
+              ) : list[0] ? <AgentLine job={list[0]} name={group.from} /> : null}
             </Box>
-          </Box>
+          </Pressable>
         </Surface>
       </Box>
-      {running.map((job) => <Entering job={job}><RunningCard job={job} now={now} /></Entering>)}
-      {ended.map((job) => <Entering job={job}><JobRow job={job} now={now} /></Entering>)}
-      {waiting.map((job) => <Entering job={job}><JobRow job={job} now={now} /></Entering>)}
-      {additionalCount > 0 ? (
-        <Box direction="row" paddingX="xs">
-          <Button size="xs" variant="ghost" onPress={toggleJobs}>
-            {isExpanded ? t('Ver menos') : t(additionalCount === 1 ? 'Ver mais 1 job' : 'Ver mais {count} jobs', { count: additionalCount })}
-          </Button>
-        </Box>
-      ) : null}
-      {shownCount > 0 && additionalCount > 0 ? (
-        <Box paddingY="xs" gap="xs">
-          {[...failed, ...finished].slice(0, shownCount).map((job, index) => (
-            <Stack gap="xs">
-              {index > 0 ? <Separator /> : null}
-              <JobRow job={job} now={now} />
-            </Stack>
-          ))}
-        </Box>
-      ) : null}
+      <Indented>
+        {running.map((job) => <Entering job={job}><RunningCard job={job} now={now} /></Entering>)}
+        {ended.map((job) => <Entering job={job}><JobRow job={job} now={now} /></Entering>)}
+        {waiting.map((job) => <Entering job={job}><JobRow job={job} now={now} /></Entering>)}
+        {additionalCount > 0 ? (
+          <Box direction="row" paddingX="xs">
+            <Button size="xs" variant="ghost" onPress={toggleJobs}>
+              {isExpanded ? t('Ver menos') : t(additionalCount === 1 ? 'Ver mais 1 job' : 'Ver mais {count} jobs', { count: additionalCount })}
+            </Button>
+          </Box>
+        ) : null}
+        {shownCount > 0 && additionalCount > 0 ? (
+          <Box paddingY="xs" gap="xs">
+            {[...failed, ...finished].slice(0, shownCount).map((job, index) => (
+              <Stack gap="xs">
+                {index > 0 ? <Separator /> : null}
+                <JobRow job={job} now={now} />
+              </Stack>
+            ))}
+          </Box>
+        ) : null}
+      </Indented>
     </Box>
   )
 }

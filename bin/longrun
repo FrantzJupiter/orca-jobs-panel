@@ -158,6 +158,7 @@ var OTHER_AGENTS = {
   jcode: "jcode",
   reasonix: "Reasonix"
 };
+var SHELLS = /* @__PURE__ */ new Set(["bash", "sh", "zsh", "dash", "fish", "ksh", "ash"]);
 var INTERPRETER = /^(node|nodejs|bun|deno|python[\d.]*)$/;
 function bootTime(root) {
   try {
@@ -211,6 +212,18 @@ function agentName(proc) {
 function agentOf(proc) {
   const name = agentName(proc);
   return name === "Claude" ? "claude" : name === "Codex" ? "codex" : name ? "other" : void 0;
+}
+function bodyOf(proc) {
+  if (!SHELLS.has((0, import_node_path2.basename)(proc.args[0] ?? ""))) return void 0;
+  for (const [index, flag] of proc.args.entries()) {
+    if (index === 0 || proc.args[index - 1] === "-o") continue;
+    if (!flag.startsWith("-")) return void 0;
+    if (flag === "--command" || /^-[a-z]*c[a-z]*$/i.test(flag)) return proc.args[index + 1] || void 0;
+  }
+  return void 0;
+}
+function isWrapper(proc) {
+  return bodyOf(proc) !== void 0;
 }
 var SESSION_ENV = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID" };
 var ORCA_SESSION = "ORCA_AGENT_SESSION_ID";
@@ -705,6 +718,14 @@ var FAR_MS = 6.5 * 24 * 60 * 6e4;
 
 // src/cli/session.ts
 var import_node_path7 = require("node:path");
+function currentShell(procs = readProcs(), from = process.ppid) {
+  for (let shell = procs.get(from); shell; ) {
+    const parent = procs.get(shell.ppid);
+    if (parent && agentOf(parent)) return isWrapper(shell) ? { pid: shell.pid, startedAt: shell.startedAt } : void 0;
+    shell = parent;
+  }
+  return void 0;
+}
 function currentSession(cwd = process.cwd()) {
   const env2 = process.env;
   const orcaSessionId = env2.ORCA_AGENT_SESSION_ID || void 0;
@@ -818,7 +839,7 @@ async function run(options) {
     }
   }
   const path = options.log && !nested ? openLog(options, title) : void 0;
-  const meta = { session: session ?? null, command: title, cwd, pid: process.pid, startedAt: Date.now() };
+  const meta = { session: session ?? null, shell: path ? currentShell() : void 0, command: title, cwd, pid: process.pid, startedAt: Date.now() };
   let log;
   if (path) {
     try {

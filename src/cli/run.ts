@@ -10,7 +10,7 @@ import { treeMb } from './memory'
 import { jobsDir, writeJson } from './paths'
 import { planFor, remember, type Plan } from './peaks'
 import { Place, type Decision, type Ticket } from './queue'
-import { currentSession } from './session'
+import { currentSession, currentShell } from './session'
 
 export interface RunOptions {
   command: string[]
@@ -135,7 +135,7 @@ export async function run(options: RunOptions): Promise<number> {
   }
 
   const path = options.log && !nested ? openLog(options, title) : undefined
-  const meta = { session: session ?? null, command: title, cwd, pid: process.pid, startedAt: Date.now() }
+  const meta = { session: session ?? null, shell: path ? currentShell() : undefined, command: title, cwd, pid: process.pid, startedAt: Date.now() }
   let log: ReturnType<typeof createWriteStream> | undefined
   if (path) {
     try {

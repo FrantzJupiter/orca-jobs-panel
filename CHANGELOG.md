@@ -5,6 +5,9 @@
 - Every running job has the thin bar. Without an estimate its fill is a quiet grey, and no longer stops at the
   start of each lap.
 - A server has no bar going round, since it is not expected to end.
+- A task's name reads as a heading: the coloured bar beside it is gone, its jobs are indented under it, and when a
+  job started, its stop button and its arrow are inside its card.
+- The heavy commands of one agent call are one job with a step for each, instead of a job each.
 
 ## 0.12.2 - 2026-12-29
 

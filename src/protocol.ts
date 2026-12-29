@@ -172,6 +172,8 @@ export interface Job {
   asked?: string
   /** The agent's shell the command runs in: the commands of one shell are one job in the history. */
   shell?: { pid: number; startedAt: number }
+  /** The logs of a job made of several, one for each command of the call, in the order they started. */
+  logs?: string[]
   /** The subagent that ran it, when it was not the conversation itself. */
   helper?: string
   /** Where a `jobrun` command ran; `dir` is the folder of its log. */

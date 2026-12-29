@@ -8,7 +8,7 @@
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
-import { titleOf, whatOf, type NameRule } from './names'
+import { commandWords, titleOf, whatOf, type NameRule } from './names'
 import { alive, commandFamily, readProcs, runsUnder, type Proc } from './procs'
 import { isMinor, workOf } from './command'
 import { translate } from './locale'
@@ -245,6 +245,8 @@ interface Meta {
   pid?: number
   startedAt?: number
   exitCode?: number
+  /** The agent's shell it ran in: the commands of one call share it. */
+  shell?: { pid: number; startedAt: number }
 }
 
 export const META = 'meta.json'
@@ -263,6 +265,7 @@ function applyMeta(job: Job, metaPath: string): Job {
   const meta = existsSync(metaPath) ? readMeta(metaPath) : undefined
   if (!meta) return job
   job.session = meta.session
+  if (typeof meta.shell?.pid === 'number' && typeof meta.shell.startedAt === 'number') job.shell = meta.shell
   job.command = meta.command
   job.cwd = meta.cwd
   if (meta.command) {
@@ -642,6 +645,77 @@ function adoptPhases(log: Job, process: Job): void {
   log.phasesFrom = process.pid
 }
 
+const STEP_STATE: Record<JobStatus, Step['state']> = { running: 'running', passed: 'done', failed: 'failed', cancelled: 'cancelled', idle: 'cancelled', ended: 'done' }
+
+const shellKey = (job: Job) => (job.shell ? `${job.shell.pid}@${Math.round(job.shell.startedAt / 1000)}` : undefined)
+
+/**
+ * The queue's hook gives each heavy command of a line its own log, but the agent made one call: its
+ * logs are one job, with a step for each. It runs for as long as the call's shell does, so it does
+ * not end and start again between two commands.
+ */
+function joinCalls(jobs: Job[], now: number): Job[] {
+  const calls = new Map<string, Job[]>()
+  for (const job of jobs) {
+    const key = job.source !== 'process' && job.kind === 'file' ? shellKey(job) : undefined
+    if (key) calls.set(key, [...(calls.get(key) ?? []), job])
+  }
+  const joined = new Map<Job, Job>()
+  const dropped = new Set<Job>()
+  for (const job of jobs) {
+    // The call's own process, seen before its first log or between two of them.
+    if (job.source === 'process' && calls.has(shellKey(job) ?? '')) {
+      job.merged = true
+      dropped.add(job)
+    }
+  }
+  for (const parts of calls.values()) {
+    parts.sort((a, b) => a.startedAt - b.startedAt || a.path.localeCompare(b.path))
+    const [first] = parts
+    const last = parts.reduce((latest, job) => (job.modifiedAt > latest.modifiedAt ? job : latest))
+    if (!first?.shell) continue
+    const goesOn = alive(first.shell.pid, first.shell.startedAt)
+    const running = parts.find((job) => job.status === 'running')
+    if (parts.length === 1 && (running || !goesOn)) continue
+    const failed = parts.find((job) => job.status === 'failed')
+    const decides = running ?? failed ?? parts.find((job) => job.status === 'cancelled') ?? last
+    const isRunning = Boolean(running) || goesOn
+    const steps: Step[] = parts.length === 1 ? first.steps : parts.map((job) => ({
+      name: commandWords(job.command ?? job.name),
+      state: STEP_STATE[job.status],
+      startedAt: job.startedAt,
+      ...(job.status === 'running' ? {} : { durationMs: job.modifiedAt - job.startedAt }),
+      expectedMs: job.expectedMs, lowMs: job.lowMs, highMs: job.highMs
+    }))
+    const call: Job = {
+      ...first,
+      steps,
+      status: isRunning ? 'running' : decides.status,
+      // Stopping it stops the call, not only the command it is at.
+      pid: isRunning && goesOn ? first.shell.pid : running?.pid ?? first.pid,
+      modifiedAt: isRunning && !running ? now : last.modifiedAt,
+      lastLine: (running ?? last).lastLine,
+      exitCode: isRunning ? undefined : decides.exitCode,
+      reason: isRunning ? undefined : decides.reason,
+      size: parts.reduce((sum, job) => sum + job.size, 0)
+    }
+    if (parts.length > 1) {
+      const logs = parts.map((job) => job.path)
+      Object.assign(call, {
+        logs,
+        // What one command usually takes says nothing of the whole call.
+        family: `call ${parts.map((job) => job.family).join(' + ')}`,
+        commandFamily: undefined, phasesFrom: undefined, estimate: undefined, expectedMs: undefined, lowMs: undefined, highMs: undefined,
+        tests: testsOf(logs)
+      })
+      call.tally = tallyOf(call)
+    }
+    joined.set(first, call)
+    for (const job of parts.slice(1)) dropped.add(job)
+  }
+  return jobs.filter((job) => !dropped.has(job)).map((job) => joined.get(job) ?? job)
+}
+
 export function listJobs(dirs: string[], options: ListOptions): Job[] {
   const now = options.now ?? Date.now()
   const ignore = options.ignore ?? (() => false)
@@ -740,9 +814,10 @@ export function listJobs(dirs: string[], options: ListOptions): Job[] {
     if (merged) job.merged = true
     return !merged
   })
-  const jobs = [...logged, ...processes.map(readOutput)]
-  for (const job of jobs) job.tally ??= tallyOf(job)
-  estimateAll(jobs, options.history ?? {}, now, options.locale)
+  const all = [...logged, ...processes.map(readOutput)]
+  for (const job of all) job.tally ??= tallyOf(job)
+  estimateAll(all, options.history ?? {}, now, options.locale)
+  const jobs = joinCalls(all, now)
   for (const job of jobs) {
     job.title = titleOf(job, options.names ?? [])
     Object.assign(job, whatOf(job, options.names ?? []))
