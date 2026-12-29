@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 - 2026-12-29
 
 - **Works from the first minute.** The panel opens with what Claude and Codex ran in the last 24 hours, instead
   of an empty list.
