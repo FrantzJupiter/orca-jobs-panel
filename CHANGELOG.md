@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.5 - 2026-12-29
+
+- A finished job takes two lines until it is opened: its name, then how it ended and when.
+
 ## 0.13.4 - 2026-12-29
 
 - The time left of a running job is above its bar, so its name has the whole width.

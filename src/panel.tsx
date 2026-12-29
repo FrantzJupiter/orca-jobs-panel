@@ -581,9 +581,8 @@ function jobHasFailures(job: Job): boolean {
     job.steps.some((step) => step.state === 'failed')
 }
 
-/** How a job ended: the tests or steps that failed, or all that passed, or else its state, and why on a block
- *  of its own. */
-function JobResult({ job, label, tone, reason, expanded }: { job: Job; label: string; tone?: Tone; reason?: string; expanded: boolean }) {
+/** How a job ended, in a few words: the tests or steps that failed, or all that passed, or else its state. */
+function outcomeOf(job: Job, label: string, tone?: Tone) {
   const counts = [job.tests, job.tally].filter((tally) => tally !== undefined && tally.total > 0)
   const counted = counts.find((tally) => tally?.failed) ?? counts[0]
   const failed = counted?.failed
@@ -592,15 +591,19 @@ function JobResult({ job, label, tone, reason, expanded }: { job: Job; label: st
       ? t(failed === 1 ? '{count} teste falhou' : '{count} testes falharam', { count: failed })
       : t(failed === 1 ? '{count} falhou' : '{count} falharam', { count: failed })
     : job.status === 'passed' && counted ? countText(counted) : label
+  return { text, tone: failed ? ('danger' as const) : tone, passed: failed ? t('{passed} de {total} passaram', { passed: counted.passed, total: counted.total }) : '' }
+}
+
+/** The whole result of an open job: what failed and how much passed, and why on a block of its own. */
+function JobResult({ job, label, tone, reason }: { job: Job; label: string; tone?: Tone; reason?: string }) {
+  const outcome = outcomeOf(job, label, tone)
   return (
     <Box gap="xs">
       <Row justify="between" gap="xs">
-        <Text size="xs" weight="semibold" tone={failed ? 'danger' : tone} muted={!failed && !tone}>{text}</Text>
-        {failed ? <Text size="xs" muted>{t('{passed} de {total} passaram', { passed: counted.passed, total: counted.total })}</Text> : null}
+        <Text size="xs" weight="semibold" tone={outcome.tone} muted={!outcome.tone}>{outcome.text}</Text>
+        {outcome.passed ? <Text size="xs" muted>{outcome.passed}</Text> : null}
       </Row>
-      {reason ? (
-        <Box background="muted" radius="sm" padding="xs"><Text size="xs" muted truncate={!expanded}>{reason}</Text></Box>
-      ) : null}
+      {reason ? <Box background="muted" radius="sm" padding="xs"><Text size="xs" muted>{reason}</Text></Box> : null}
     </Box>
   )
 }
@@ -955,6 +958,7 @@ function JobRow({ job, now }: { job: Job; now: number }) {
   const isOpen = read(open) === job.path
   const { label, short } = STATE[job.status]
   const tone = jobTone(job, now)
+  const outcome = outcomeOf(job, t(short ?? label), tone)
   const statusLabel = t(label)
   const time = agoLocal(job.modifiedAt, now)
   const elapsed = duration(job.modifiedAt - job.startedAt)
@@ -977,8 +981,20 @@ function JobRow({ job, now }: { job: Job; now: number }) {
       <Row gap="xs">
         <Box grow minWidth={0}>
           <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-            <JobIdentity job={job} expanded={isOpen} time={time} />
-            <JobResult job={job} label={t(short ?? label)} tone={tone} reason={reason} expanded={isOpen} />
+            {isOpen ? (
+              <Box gap="xs">
+                <JobIdentity job={job} expanded time={time} />
+                <JobResult job={job} label={t(short ?? label)} tone={tone} reason={reason} />
+              </Box>
+            ) : (
+              <Box gap="none">
+                <Text size="sm" weight="semibold" truncate>{title(job)}</Text>
+                <Box direction="row" justify="between" align="center" gap="xs">
+                  <Text size="xs" weight="medium" tone={outcome.tone} muted={!outcome.tone} truncate>{outcome.text}</Text>
+                  <Box shrink={false}><Text size="xs" muted>{time}</Text></Box>
+                </Box>
+              </Box>
+            )}
           </Pressable>
         </Box>
         <Box shrink={false}>
