@@ -1,6 +1,7 @@
 // Active jobs show progress beneath each conversation. Other jobs stay folded until opened.
 import {
   atom,
+  Badge,
   Grid,
   Separator,
   Box,
@@ -580,13 +581,12 @@ function jobHasFailures(job: Job): boolean {
     job.steps.some((step) => step.state === 'failed')
 }
 
-function JobResult({ job, text, reason, expanded }: { job: Job; text: string; reason?: string; expanded: boolean }) {
-  if (!text && !reason) return null
+function JobResult({ job, text, reason, time, expanded }: { job: Job; text: string; reason?: string; time: string; expanded: boolean }) {
   const tone = jobHasFailures(job) ? 'danger' : job.status === 'passed' ? 'success' : undefined
   return (
     <Text size="xs" truncate={!expanded}>
-      <Text size="xs" tone={tone} muted={!tone}>{text || t('Falhou')}</Text>
-      {reason ? <Text size="xs" muted> · {reason}</Text> : null}
+      {text ? <Text size="xs" tone={tone} muted={!tone}>{text} · </Text> : null}
+      <Text size="xs" muted>{[reason, time].filter(Boolean).join(' · ')}</Text>
     </Text>
   )
 }
@@ -664,18 +664,18 @@ function localizedWork(job: Job): string | undefined {
 }
 
 function jobOrigin(job: Job) {
-  const kind = job.session?.agent
-  const style = AGENTS[kind ?? 'local']
+  const owner = job.session?.agent
+  const style = AGENTS[owner ?? 'local']
   const agent = { ...style, name: job.session?.provider ?? (style.name === 'Agente' || style.name === 'Local' ? t(style.name) : style.name) }
   // The conversation's header already names the agent and its project.
   const project = job.where === job.session?.label.split(' · ')[1] ? undefined : job.where
   const work = localizedWork(job)
-  const metadata = [
+  const kind = work === title(job) || work === t('Comando') ? undefined : work
+  const details = [
     project,
-    work === title(job) || work === t('Comando') ? undefined : work,
     job.helper ? `via ${job.helper}` : undefined
   ].filter(Boolean).join(' · ')
-  return { agent, metadata }
+  return { agent, kind, details, metadata: [kind, details].filter(Boolean).join(' · ') }
 }
 
 /** The agent's icon and name, then what is muted beside it. */
@@ -708,15 +708,23 @@ function Pressable({ label, current, onPress, children }: { label: string; curre
   )
 }
 
-function JobIdentity({ job, mark, tone, expanded, since }: { job: Job; mark: string; tone?: Tone; expanded: boolean; since?: OrcaNode }) {
-  const { metadata } = jobOrigin(job)
+/** A job's name with what matters most about it on the right, and under it its kind in a badge, the rest muted
+ *  and a number. */
+function JobIdentity({ job, expanded, value, tone, number }: { job: Job; expanded: boolean; value: string; tone?: Tone; number?: string }) {
+  const { kind, details } = jobOrigin(job)
   return (
     <Box grow minWidth={0} gap="none">
-      <Row gap="xs">
-        <StatusMark mark={mark} tone={tone} />
-        <Text size="sm" weight="semibold" truncate={!expanded}>{title(job)}</Text>
-      </Row>
-      {metadata || since ? <Text size="xs" muted truncate>{metadata}{metadata && since ? ' · ' : ''}{since}</Text> : null}
+      <Box direction="row" justify="between" align="center" gap="xs">
+        <Box grow minWidth={0}><Text size="sm" weight="semibold" truncate={!expanded}>{title(job)}</Text></Box>
+        <Box shrink={false}><Text size="sm" weight="semibold" tone={tone}>{value}</Text></Box>
+      </Box>
+      <Box direction="row" justify="between" align="center" gap="xs">
+        <Box direction="row" grow minWidth={0} align="center" gap="xs">
+          {kind ? <Box shrink={false}><Badge>{kind}</Badge></Box> : null}
+          {details ? <Text size="xs" muted truncate>{details}</Text> : null}
+        </Box>
+        {number ? <Box shrink={false}><Text size="xs" muted>{number}</Text></Box> : null}
+      </Box>
     </Box>
   )
 }
@@ -838,26 +846,30 @@ function EndlessProgress({ moving }: { moving: boolean }) {
   return <Bar from={from} to={to} grey />
 }
 
-function RunningProgress({ job, now }: { job: Job; now: number }) {
+/** How long a running job still has, or why there is no saying. */
+function headline(job: Job): { value: string; tone?: Tone; number?: string } {
+  if (job.queued) return { value: t('Na fila') }
   const { estimate, steps } = job
-  const current = steps.find((step) => step.state === 'running')
-  const { observed, hasPlan, estimated, percent } = progressOf(job)
-  const status = estimated !== undefined
+  const { observed, hasPlan, estimated } = progressOf(job)
+  const number = estimated !== undefined
     ? t('≈{percent}% estimado', { percent: estimated })
-    : hasPlan ? t('{done}/{total} etapas', { done: observed.length, total: steps.length }) : t('Sem previsão')
-  const remaining = estimate ? estimate.overdue ? t('Passou do previsto') : t('Faltam {time}', { time: about(estimate.remainingMs) }) : ''
+    : hasPlan ? t('{done}/{total} etapas', { done: observed.length, total: steps.length }) : undefined
+  if (!estimate) return { value: t('Sem previsão'), number }
+  return estimate.overdue
+    ? { value: t('Passou do previsto'), tone: 'warning', number }
+    : { value: t('Faltam {time}', { time: about(estimate.remainingMs) }), tone: 'accent', number }
+}
+
+function RunningProgress({ job, now }: { job: Job; now: number }) {
+  const { steps } = job
+  const current = steps.find((step) => step.state === 'running')
+  const { observed, percent } = progressOf(job)
   const shown = observed.slice(current ? -2 : -3)
   if (current) shown.push(current)
 
   return (
-    <Box background="muted" radius="sm" padding="xs" gap="xs">
-      <Row justify="between" gap="xs">
-        <Row gap="xs">
-          {goesRound(job) && !read(animated) ? <Spinner label={t('Em andamento, sem previsão')} labelHidden /> : null}
-          <Text size="xs" weight="semibold">{status}</Text>
-        </Row>
-        {remaining ? <Text size="xs" muted={!estimate?.overdue} tone={estimate?.overdue ? 'warning' : undefined}>{remaining}</Text> : null}
-      </Row>
+    <Box paddingX="xs" gap="xs">
+      {goesRound(job) && !read(animated) ? <Spinner label={t('Em andamento, sem previsão')} labelHidden /> : null}
       {percent === undefined ? <EndlessProgress moving={goesRound(job)} /> : <Bar to={percent} />}
       {shown.map((step) => <StepRow step={step} now={now} />)}
       {job.lastLine && job.lastLine !== current?.name ? <Text size="xs" muted truncate>{job.lastLine}</Text> : null}
@@ -872,7 +884,6 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
   const counted = tallyText(job)
   // Red belongs to jobs that ended: a script can go on after one of its steps fails.
   const failing = jobHasFailures(job)
-  const tone = jobTone(job, now)
   const tooltip = [title(job), job.session?.title, job.estimate?.basis, alert || job.lastLine].filter(Boolean).join(' · ')
   const since = <Text size="xs" muted>{job.queued ? `${t('Na fila')} ` : waiting ? `${t('Em espera')} · ` : `${t('Iniciou')} `}<RelativeTime at={job.queued?.since ?? job.startedAt} /></Text>
   return (
@@ -892,7 +903,7 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
       </Box>
       <JobFrame tones={jobTones(job, now)} active>
         <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-          <JobIdentity job={job} mark={waiting || job.queued ? '◷' : '▶'} tone={tone} expanded={isOpen} />
+          <JobIdentity job={job} expanded={isOpen} {...headline(job)} />
         </Pressable>
         {/* A second target, so the progress lights up under the pointer too: the buttons above cannot be inside one. */}
         <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
@@ -915,20 +926,21 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
   )
 }
 
-// The mark and tooltip identify the state without relying on colour.
-const STATE: Record<Exclude<JobStatus, 'running'>, { mark: string; tone?: Tone; label: Message }> = {
-  passed: { mark: '✓', tone: 'success', label: 'Passou' },
-  failed: { mark: '✗', tone: 'danger', label: 'Falhou' },
-  cancelled: { mark: '⊘', label: 'Cancelado' },
-  idle: { mark: '◷', tone: 'warning', label: 'Parou de emitir saída' },
-  ended: { mark: '○', label: 'Encerrado' }
+// The word and tooltip identify the state without relying on colour.
+const STATE: Record<Exclude<JobStatus, 'running'>, { tone?: Tone; label: Message; short?: Message }> = {
+  passed: { tone: 'success', label: 'Passou' },
+  failed: { tone: 'danger', label: 'Falhou' },
+  cancelled: { label: 'Cancelado' },
+  idle: { tone: 'warning', label: 'Parou de emitir saída', short: 'Sem saída' },
+  ended: { label: 'Encerrado' }
 }
 
 function JobRow({ job, now }: { job: Job; now: number }) {
   if (job.status === 'running') return <RunningCard job={job} now={now} compact />
 
   const isOpen = read(open) === job.path
-  const { mark, tone, label } = STATE[job.status]
+  const { label, short } = STATE[job.status]
+  const tone = jobTone(job, now)
   const statusLabel = t(label)
   const time = agoLocal(job.modifiedAt, now)
   const elapsed = duration(job.modifiedAt - job.startedAt)
@@ -951,11 +963,8 @@ function JobRow({ job, now }: { job: Job; now: number }) {
       <Row gap="xs">
         <Box grow minWidth={0}>
           <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-            <Row gap="xs">
-              <JobIdentity job={job} mark={mark} tone={tone} expanded={isOpen} />
-              <Box shrink={false}><Text size="xs" muted>{time}</Text></Box>
-            </Row>
-            <JobResult job={job} text={counted} reason={reason} expanded={isOpen} />
+            <JobIdentity job={job} expanded={isOpen} value={t(short ?? label)} tone={tone} number={elapsed} />
+            <JobResult job={job} text={counted} reason={reason} time={time} expanded={isOpen} />
           </Pressable>
         </Box>
         <Box shrink={false}>

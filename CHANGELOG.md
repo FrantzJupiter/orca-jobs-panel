@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.2 - 2026-12-29
+
+- A clearer order on each job: its name with the time left, or how it ended, on the right, and under it its
+  kind in a badge, with the progress or duration as a number beside it.
+
 ## 0.13.1 - 2026-12-29
 
 - On a running job, when it started and the stop and details buttons share a line above the card, so the

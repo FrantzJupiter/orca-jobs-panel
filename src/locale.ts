@@ -48,6 +48,7 @@ const EN = {
   Cancelado: 'Cancelled',
   'Parou de emitir saída': 'Stopped writing output',
   Encerrado: 'Ended',
+  'Sem saída': 'No output',
   'Em espera': 'Waiting',
   Iniciou: 'Started',
   'Lendo os jobs': 'Loading jobs',

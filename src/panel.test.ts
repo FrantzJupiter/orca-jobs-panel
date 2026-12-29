@@ -168,7 +168,7 @@ test('a job that goes on after a step failed is not drawn as an ended failure', 
   } }) })
   try {
     assert.ok(ui.find({ text: 'Já teve falha, mas continua rodando' }))
-    assert.equal(ui.find({ text: '▶' })?.props.tone, 'warning')
+    assert.ok(!ui.find({ text: 'Falhou' }))
   } finally {
     await ui.unmount()
   }
