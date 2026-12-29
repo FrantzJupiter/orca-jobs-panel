@@ -884,17 +884,22 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
         </Box>
         <Box direction="row" gap="none" shrink={false}>
           {job.pid !== undefined && (!compact || isOpen) ? (
-            <IconButton icon="stop" label={t('Parar')} tooltip={t('Parar')} size="xs" tone="danger" onPress={() => onFrame(() => set(confirming, job.path))} />
+            // Not an IconButton: Orca draws a border on every button with the danger tone.
+            <Pressable label={t('Parar')} onPress={() => onFrame(() => set(confirming, job.path))}>
+              <Text size="xs" tone="danger" weight="semibold">□</Text>
+            </Pressable>
           ) : null}
           <IconButton icon={isOpen ? 'collapse' : 'expand'} label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: title(job) })} tooltip={tooltip} size="xs" onPress={() => toggle(job.path, !isOpen)} />
         </Box>
       </Row>
-      <RunningProgress job={job} now={now} />
-      {failing ? <Text size="xs" tone="warning" weight="medium">{t('Já teve falha, mas continua rodando')}</Text> : null}
-      {counted ? <Text size="xs" muted truncate={!isOpen}>{counted}</Text> : null}
-      {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
-      <StopControl job={job} />
-      {isOpen ? <Details job={job} now={now} /> : null}
+      <Box paddingX="sm" gap="xs">
+        <RunningProgress job={job} now={now} />
+        {failing ? <Text size="xs" tone="warning" weight="medium">{t('Já teve falha, mas continua rodando')}</Text> : null}
+        {counted ? <Text size="xs" muted truncate={!isOpen}>{counted}</Text> : null}
+        {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
+        <StopControl job={job} />
+      </Box>
+      {isOpen ? <Details job={job} now={now} /> : <Box height={2} shrink={false} />}
     </JobFrame>
   )
 }
