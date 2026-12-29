@@ -58,7 +58,16 @@ it, add to your `AGENTS.md` or `CLAUDE.md`:
 
 > Before heavy or long work, or before starting subagents, run `longrun status` and follow its advice.
 
-Linux discovers processes through `/proc`. On macOS and Windows, Longrun tracks watched logs and run folders.
+Nothing needs to be set up. The first time it opens, the panel lists what Claude and Codex ran in the last
+24 hours, and from then on any command an agent runs for 20 seconds or more.
+
+| | Linux | macOS and Windows |
+| --- | --- | --- |
+| Claude | While it runs, with steps and stop | While it runs |
+| Codex | While it runs, with steps and stop | When it ends |
+| Gemini, OpenCode, Cursor, Aider and the others Orca runs | While it runs | Through `jobrun` on macOS, or a watched log |
+
+On Linux, Longrun finds commands in `/proc`. Elsewhere it reads them from the local records of Claude and Codex.
 
 ## Privacy
 

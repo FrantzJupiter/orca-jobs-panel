@@ -41,7 +41,9 @@ export function readCodexCommand(raw: string): Ask | undefined {
     id: item.id,
     command,
     at,
+    cwd: typeof item.cwd === 'string' ? item.cwd : undefined,
     end: {
+      at: finishedAt,
       exitCode: typeof exitCode === 'number' ? exitCode : undefined,
       status,
       text: typeof output === 'string' ? output.slice(-4_000) : ''

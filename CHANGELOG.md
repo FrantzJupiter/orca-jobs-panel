@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Works from the first minute.** The panel opens with what Claude and Codex ran in the last 24 hours, instead
+  of an empty list.
+- **macOS and Windows** list the commands of Claude while they run, and those of Codex when they end, without a log.
+- The commands of the other agents Orca runs in a terminal, such as Gemini, OpenCode, Cursor and Aider, are found
+  on Linux, whichever shell they use.
+- More commands are followed outside an agent too: npm, Yarn, Next.js, Vite, Jest, pytest, Go, Gradle, Maven,
+  .NET and CMake.
+- The bar of a job without an estimate no longer jumps while the jobs are read.
+
 ## 0.11.0 - 2026-12-29
 
 - **A queue for heavy commands.** `jobrun` measures the memory each command uses and starts the next one

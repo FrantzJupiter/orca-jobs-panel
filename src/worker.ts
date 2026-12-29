@@ -6,6 +6,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { runCleanup } from './cleanup'
 import { alive, closePhases, findRunning, jobOf, mergePhases, readProcs, stopTree } from './procs'
 import { Agents } from './agents'
+import { recordedJobs } from './recorded'
 import { JobHistory } from './history'
 import { describeJobs, unsettled } from './origin'
 import { namesForLocale, parseNames } from './names'
@@ -40,7 +41,7 @@ const FRESH_MS = 1_500
 /** Where the cleanup last ran, so opening Orca twice in a day cleans once. */
 const CLEANUP_KEY = 'cleanup-v1'
 const CLEANUP_EVERY_MS = 20 * 60 * 60_000
-const DEFAULT_WATCH = 'tauri build\ncargo build\ncargo test\nbun run build\nbuild-desktop\nci-local\nplaywright test\nvitest\ndocker build\ndocker compose build'
+const DEFAULT_WATCH = 'tauri build\ncargo build\ncargo test\nbun run build\nbuild-desktop\nci-local\nplaywright test\nvitest\ndocker build\ndocker compose build\nnpm run build\nnpm test\nyarn build\nyarn test\nbun test\nnext build\nvite build\nturbo run\njest\ncypress run\npytest\ngo build\ngo test\ngradlew\ngradle build\nmvn \ndotnet build\ndotnet test\ncmake --build\ndocker buildx build'
 
 /** A usage reading younger than this is answered again. */
 const USAGE_FRESH_MS = 150_000
@@ -109,11 +110,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
   const dirs = async () => expandDirs(await setting('dirs'), await workspaces())
   let watching = ''
+  let beats: Promise<{ ok: true }> | undefined
+  /** Reading the jobs holds this process for a moment, so what nobody asked for waits until no animation plays. */
+  const atRest = () => beats ?? Promise.resolve()
   const changed = () => {
     if (pending) return
     pending = setTimeout(() => {
       pending = undefined
-      orca.panels.post('jobs.changed', { at: Date.now() })
+      void atRest().then(() => orca.panels.post('jobs.changed', { at: Date.now() }))
     }, 1000)
   }
   const filesChanged = () => {
@@ -201,7 +205,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     quiet += TICK_MS
     if (running || quiet >= RUNNING_WINDOW_MS / 3) {
       quiet = 0
-      void read()
+      void atRest()
+        .then(read)
         .then(changed)
         .catch(() => undefined)
     }
@@ -237,6 +242,10 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Each job's status on the last read, by run: a job seen running that is not now has just ended.
   let before: Map<string, JobStatus> | undefined
+  // The recorded commands already taken from the agents, by path.
+  const taken = new Set<string>()
+  /** Nobody used the plugin here before: what the agents ran today is in no list yet. */
+  let isNew: Promise<boolean> | undefined
   let localeRead: Promise<'pt' | 'en'> | undefined
   let historyChange: Promise<unknown> = Promise.resolve()
   async function readCleared(): Promise<ClearState | null> {
@@ -304,6 +313,24 @@ export default function activate(orca: OrcaWorkerApi): void {
       })
     )
     let ended = await readEnded()
+    isNew ??= Promise.all([orca.storage.get(ENDED_KEY), orca.storage.get(HISTORY_KEY)]).then((kept) => kept.every((value) => value === null || value === undefined))
+    // Without /proc, what the agents write down is the only way to see their commands.
+    const blind = procs.size === 0
+    if (agentSeconds > 0 && (blind || (await isNew && before === undefined))) {
+      const recorded = await recordedJobs(agents, { now, minMs: agentSeconds * 1000, running: blind })
+      for (const job of recorded) if (job.status === 'running') live.set(job.path, job)
+      const known = new Set(ended.map((job) => job.path))
+      const over = recorded.filter((job) => job.status !== 'running' && !known.has(job.path) && !taken.has(job.path))
+      for (const { path } of over) {
+        taken.add(path)
+        // It has its own end: it did not vanish at this read.
+        seen.delete(path)
+      }
+      if (over.length) {
+        ended = [...over, ...ended].sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, ENDED_KEPT)
+        await store(ENDED_KEY, ended)
+      }
+    }
     const finished = [...seen.values()].filter((job) => !live.has(job.path) && !job.merged).map((job): Job => ({ ...job, status: cancelled.has(job.path) ? 'cancelled' : 'ended', modifiedAt: now, lastLine: '', steps: closePhases(job.steps, lastRead) }))
     if (finished.length > 0) {
       // A part of a command that goes on, or the command while a known one runs inside it, has not
@@ -392,13 +419,15 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('jobs.pause', ({ ms }) => new Promise((resolve) => {
     setTimeout(() => resolve({ ok: true }), Math.max(0, Math.min(PAUSE_MAX_MS, ms)))
   }))
-  let beats: Promise<{ ok: true }> | undefined
   // Every open panel hears each beat, so one that asks midway joins what is playing.
   orca.panels.handle('jobs.beats', ({ at }) => {
     beats ??= (async () => {
-      const startedAt = Date.now()
+      let previous = 0
       for (const [step, offset] of at.slice(0, BEATS.max).entries()) {
-        await new Promise((resolve) => setTimeout(resolve, startedAt + Math.min(offset, BEATS.ms) - Date.now()))
+        // Counted from the beat before, not from the start: after a read that held this process, the late ones
+        // would otherwise come all at once and the animation would jump.
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(offset, BEATS.ms) - previous)))
+        previous = offset
         // The last time is the end, when the panel may ask again.
         if (step < at.length - 1) orca.panels.post('jobs.beat', { step })
       }

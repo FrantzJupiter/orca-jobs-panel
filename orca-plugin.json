@@ -52,7 +52,7 @@
         "description": "Comandos longos que não escrevem log (o build do exe, por exemplo) são achados em /proc: uma linha por trecho da linha de comando; o comando entra na lista com o agente que o iniciou. Vazio usa os padrões.",
         "type": "string",
         "multiline": true,
-        "default": "tauri build\ncargo build\ncargo test\nbun run build\nbuild-desktop\nci-local\nplaywright test\nvitest\ndocker build\ndocker compose build"
+        "default": "tauri build\ncargo build\ncargo test\nbun run build\nbuild-desktop\nci-local\nplaywright test\nvitest\ndocker build\ndocker compose build\nnpm run build\nnpm test\nyarn build\nyarn test\nbun test\nnext build\nvite build\nturbo run\njest\ncypress run\npytest\ngo build\ngo test\ngradlew\ngradle build\nmvn \ndotnet build\ndotnet test\ncmake --build\ndocker buildx build"
       },
       {
         "key": "agentSeconds",

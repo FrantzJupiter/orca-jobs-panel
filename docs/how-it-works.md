@@ -49,10 +49,14 @@ its command, project, exit code, steps and output.
   which one ran it. Codex provides the conversation title and can supply the result and recent
   output from its rollout. A rule in the `names` setting wins over the description. When there
   is no description, the panel names the job by its command.
-- **Other agents** are grouped by the structured session ID Orca exposes to local tool
-  processes. The panel uses the provider name when Orca provides it. Tracked logs and `jobrun`
+- **Other agents** (Gemini, OpenCode, Cursor, Aider…) are known by the program they are, and in Orca chats by
+  the structured session ID Orca exposes to local tool processes. Tracked logs and `jobrun`
   can supply results for any agent. A process with no recorded outcome is shown as ended with
   an unknown exit code.
+- **What nothing saw running** comes from the same records (`src/recorded.ts`): commands of at least
+  `agentSeconds` in the last 24 hours, from the newest conversations. On Linux they are read once, the first time
+  the plugin runs, so the list does not start empty. Without `/proc` they are read all the time: a Claude command
+  with no end yet is running while its session is open, and Codex writes a command down only when it ends.
 - **The exit code** in the transcript, or in the `[exited with code N]` that ends the output, beats
   what the output seems to say. A wait or a lookup (`grep`, `ls`, `curl`) that exits 1 is not a
   failure.

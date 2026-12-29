@@ -14,6 +14,10 @@ import { commandWords } from './names'
 const MIN = 60_000
 const old = Date.now() - 10 * MIN
 
+// No test reads the conversations of whoever runs them.
+process.env.HOME = mkdtempSync(join(tmpdir(), 'home-'))
+delete process.env.CODEX_HOME
+
 function touch(path: string, at: number): void {
   utimesSync(path, at / 1000, at / 1000)
 }

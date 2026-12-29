@@ -49,7 +49,7 @@ export function parseNames(setting: string): NameRule[] {
 
 /** `unit-parallel2` → `Unit parallel2`, for what no rule names. */
 function humanize(text: string): string {
-  const words = text.replace(/\.[a-z]+$/, '').replace(/[-_]+/g, ' ').trim()
+  const words = text.replace(/\.[a-z]+$/, '').replace(/(?<=\S)[-_]+/g, ' ').trim()
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : text
 }
 

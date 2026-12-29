@@ -27,7 +27,7 @@ export function whereOf(dir: string): string {
     name = basename(at)
     break
   }
-  name ||= dir === homedir() ? '~' : dir.split('/').filter(Boolean).slice(-2).join('/')
+  name ||= dir === homedir() ? '~' : dir.split(/[\\/]/).filter(Boolean).slice(-2).join('/')
   repos.set(dir, name)
   return name
 }
@@ -55,7 +55,7 @@ export function describeJobs(jobs: Job[], agents: Agents, own: NameRule[]): void
     const command = job.asked ?? cleanCommand(job.command ?? '')
     const { title, ask, helper } = agents.origin(session.agent, session.sessionId, command, job.shell?.startedAt ?? job.startedAt)
     session.title = title ?? session.title
-    job.helper = helper
+    job.helper = helper ?? job.helper
     if (ask) job.asked = ask.command
     if (ask?.description && !ruleOf(job, own)) job.title = ask.description
     // The agent's record of the end beats what the output seems to say; a wrapper's own code beats both.

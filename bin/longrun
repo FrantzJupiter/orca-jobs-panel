@@ -113,7 +113,52 @@ function workOf(command) {
 var import_node_fs2 = require("node:fs");
 var import_node_path2 = require("node:path");
 var CLK_TCK = 100;
-var AGENTS = { claude: "claude", codex: "codex" };
+var OTHER_AGENTS = {
+  gemini: "Gemini",
+  agy: "Antigravity",
+  opencode: "OpenCode",
+  opencode2: "OpenCode",
+  "cursor-agent": "Cursor",
+  copilot: "Copilot",
+  aider: "Aider",
+  goose: "Goose",
+  amp: "Amp",
+  droid: "Droid",
+  kimi: "Kimi",
+  qwen: "Qwen",
+  grok: "Grok",
+  crush: "Crush",
+  cline: "Cline",
+  auggie: "Auggie",
+  kilo: "Kilo",
+  "kiro-cli": "Kiro",
+  codebuff: "Codebuff",
+  freebuff: "Freebuff",
+  codebuddy: "CodeBuddy",
+  openclaude: "OpenClaude",
+  openclaw: "OpenClaw",
+  "command-code": "Command Code",
+  cn: "Continue",
+  vibe: "Vibe",
+  hermes: "Hermes",
+  devin: "Devin",
+  pi: "Pi",
+  omp: "OMP",
+  autohand: "Autohand",
+  ante: "Ante",
+  traecli: "Trae",
+  mimo: "MiMo",
+  "minimax-code": "MiniMax",
+  "prime-agent": "Prime",
+  qodercli: "Qoder",
+  qoderclicn: "Qoder",
+  muse: "Muse",
+  dsh: "DSH",
+  "zcode-cli": "ZCode",
+  jcode: "jcode",
+  reasonix: "Reasonix"
+};
+var INTERPRETER = /^(node|nodejs|bun|deno|python[\d.]*)$/;
 function bootTime(root) {
   try {
     const line = (0, import_node_fs2.readFileSync)((0, import_node_path2.join)(root, "stat"), "utf8").split("\n").find((l) => l.startsWith("btime "));
@@ -154,12 +199,18 @@ function cwdOf(root, pid) {
     return "";
   }
 }
+function agentName(proc) {
+  const [first = "", second = ""] = proc.args.map((arg) => (0, import_node_path2.basename)(arg));
+  if (first === "claude" || second === "claude") return "Claude";
+  if (first === "codex" || second === "codex") return "Codex";
+  if (!INTERPRETER.test(first)) return OTHER_AGENTS[first];
+  const script = proc.args.slice(1).find((arg) => !arg.startsWith("-"));
+  const name = script && (0, import_node_path2.basename)(script).replace(/\.[cm]?js$|\.py$/, "");
+  return name === "claude" ? "Claude" : name === "codex" ? "Codex" : name ? OTHER_AGENTS[name] : void 0;
+}
 function agentOf(proc) {
-  for (const arg of proc.args.slice(0, 2)) {
-    const agent = AGENTS[(0, import_node_path2.basename)(arg)];
-    if (agent) return agent;
-  }
-  return void 0;
+  const name = agentName(proc);
+  return name === "Claude" ? "claude" : name === "Codex" ? "codex" : name ? "other" : void 0;
 }
 var SESSION_ENV = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID" };
 var ORCA_SESSION = "ORCA_AGENT_SESSION_ID";
@@ -167,9 +218,9 @@ var ORCA_PROVIDER = "ORCA_SHARED_TOOL_PROCESS_PROVIDER";
 var SESSION_KEYS = [ORCA_SESSION, ORCA_PROVIDER, SESSION_ENV.claude, SESSION_ENV.codex];
 function sessionOf(agent, root) {
   const kind = agentOf(agent) ?? "other";
-  const name = kind === "claude" ? "Claude" : kind === "codex" ? "Codex" : "Agente";
+  const name = agentName(agent) ?? "Agente";
   const where = (0, import_node_path2.basename)(cwdOf(root, agent.pid));
-  return { id: `${kind}:${agent.pid}`, label: where ? `${name} · ${where}` : name, agent: kind };
+  return { id: `${kind}:${agent.pid}`, label: where ? `${name} · ${where}` : name, agent: kind, ...kind === "other" ? { provider: name } : {} };
 }
 function commandFamily(command) {
   return command.replace(/\s+--?\S+/g, "").replace(/\d+/g, "").trim();
@@ -534,7 +585,7 @@ var import_node_fs6 = require("node:fs");
 var import_node_os4 = require("node:os");
 var import_node_path6 = require("node:path");
 var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var AGENTS2 = ["claude", "codex"];
+var AGENTS = ["claude", "codex"];
 var MARK = "longrun-hook";
 var lineFor = (agent) => `: ${MARK}; L="$HOME/.local/bin/longrun"; [ ! -x "$L" ] || "$L" hook ${agent}`;
 function configOf(agent) {
@@ -590,7 +641,7 @@ function link(name, target) {
   return `${path} -> ${target}`;
 }
 function hooks(action, only, bin) {
-  const agents = AGENTS2.filter((agent) => only === void 0 || agent === only);
+  const agents = AGENTS.filter((agent) => only === void 0 || agent === only);
   if (agents.length === 0) {
     console.error(`longrun: unknown agent ${only}`);
     return 2;

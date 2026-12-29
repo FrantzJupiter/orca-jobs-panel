@@ -9,8 +9,19 @@ import type { Job, Session, Step } from './protocol'
 
 /** Kernel ticks per second; 100 on every Linux the host runs on. */
 const CLK_TCK = 100
-const AGENTS: Record<string, Session['agent']> = { claude: 'claude', codex: 'codex' }
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash'])
+/** The other agents Orca runs in a terminal, by the program each one is. */
+const OTHER_AGENTS: Record<string, string> = {
+  gemini: 'Gemini', agy: 'Antigravity', opencode: 'OpenCode', opencode2: 'OpenCode', 'cursor-agent': 'Cursor', copilot: 'Copilot',
+  aider: 'Aider', goose: 'Goose', amp: 'Amp', droid: 'Droid', kimi: 'Kimi', qwen: 'Qwen', grok: 'Grok', crush: 'Crush', cline: 'Cline',
+  auggie: 'Auggie', kilo: 'Kilo', 'kiro-cli': 'Kiro', codebuff: 'Codebuff', freebuff: 'Freebuff', codebuddy: 'CodeBuddy',
+  openclaude: 'OpenClaude', openclaw: 'OpenClaw', 'command-code': 'Command Code', cn: 'Continue', vibe: 'Vibe', hermes: 'Hermes',
+  devin: 'Devin', pi: 'Pi', omp: 'OMP', autohand: 'Autohand', ante: 'Ante', traecli: 'Trae', mimo: 'MiMo', 'minimax-code': 'MiniMax',
+  'prime-agent': 'Prime', qodercli: 'Qoder', qoderclicn: 'Qoder', muse: 'Muse', dsh: 'DSH', 'zcode-cli': 'ZCode', jcode: 'jcode',
+  reasonix: 'Reasonix'
+}
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'fish', 'ksh', 'ash'])
+/** What runs an agent written as a script: `node …/gemini`, `python3 …/aider`. */
+const INTERPRETER = /^(node|nodejs|bun|deno|python[\d.]*)$/
 export const NO_SESSION: Session = { id: 'none', label: 'Fora de um agente' }
 
 export interface Proc {
@@ -102,13 +113,21 @@ function cwdOf(root: string, pid: number): string {
   }
 }
 
-/** `claude` or `codex`, whether run directly or as `node …/codex`. */
+/** The name of the agent a process is, run directly or as a script: `node --flag …/codex`. */
+function agentName(proc: Proc): string | undefined {
+  const [first = '', second = ''] = proc.args.map((arg) => basename(arg))
+  if (first === 'claude' || second === 'claude') return 'Claude'
+  if (first === 'codex' || second === 'codex') return 'Codex'
+  // Their names are common words: beside another program (`grep pi`) they are only an argument.
+  if (!INTERPRETER.test(first)) return OTHER_AGENTS[first]
+  const script = proc.args.slice(1).find((arg) => !arg.startsWith('-'))
+  const name = script && basename(script).replace(/\.[cm]?js$|\.py$/, '')
+  return name === 'claude' ? 'Claude' : name === 'codex' ? 'Codex' : name ? OTHER_AGENTS[name] : undefined
+}
+
 export function agentOf(proc: Proc): Session['agent'] | undefined {
-  for (const arg of proc.args.slice(0, 2)) {
-    const agent = AGENTS[basename(arg)]
-    if (agent) return agent
-  }
-  return undefined
+  const name = agentName(proc)
+  return name === 'Claude' ? 'claude' : name === 'Codex' ? 'codex' : name ? 'other' : undefined
 }
 
 /** `bash script.sh` is a script; `bash -c '…'` is the wrapper an agent runs each command in. */
@@ -117,9 +136,20 @@ function scriptOf(proc: Proc): string | undefined {
   return SHELLS.has(basename(shell)) && first && !first.startsWith('-') ? first : undefined
 }
 
+/** The command given to a shell: after `-c`, `-lc`, or `-c` behind other options (`-l -c`). */
+function bodyOf(proc: Proc): string | undefined {
+  if (!SHELLS.has(basename(proc.args[0] ?? ''))) return undefined
+  for (const [index, flag] of proc.args.entries()) {
+    // The name after `-o` is its value (`bash -o pipefail -c …`).
+    if (index === 0 || proc.args[index - 1] === '-o') continue
+    if (!flag.startsWith('-')) return undefined
+    if (flag === '--command' || /^-[a-z]*c[a-z]*$/i.test(flag)) return proc.args[index + 1] || undefined
+  }
+  return undefined
+}
+
 function isWrapper(proc: Proc): boolean {
-  const [shell = '', flag = '', body = ''] = proc.args
-  return SHELLS.has(basename(shell)) && flag.startsWith('-') && flag.includes('c') && Boolean(body)
+  return bodyOf(proc) !== undefined
 }
 
 export function describe(proc: Proc): string {
@@ -160,9 +190,10 @@ function envOf(root: string, pid: number, names: string[]): Record<string, strin
 
 /** What an agent asked its shell to run, without the wrapper around it or the setup in front. */
 export function commandOf(proc: Proc, root = '/proc'): string {
-  const [program = '', flag = '', body = ''] = proc.args
+  const [program = ''] = proc.args
+  const body = bodyOf(proc)
   let command = [basename(program), ...proc.args.slice(1)].join(' ')
-  if (isWrapper(proc) && flag.includes('c') && body) {
+  if (body) {
     let evals = [...body.matchAll(CLAUDE_EVAL)]
     // A line that ends another way (a command that leaves something in the background).
     if (evals.length === 0 && body.includes('/shell-snapshots/')) evals = [...body.matchAll(ANY_EVAL)]
@@ -354,9 +385,9 @@ function newest(list: Proc[] | undefined): Proc | undefined {
 
 export function sessionOf(agent: Proc, root: string): Session {
   const kind = agentOf(agent) ?? 'other'
-  const name = kind === 'claude' ? 'Claude' : kind === 'codex' ? 'Codex' : 'Agente'
+  const name = agentName(agent) ?? 'Agente'
   const where = basename(cwdOf(root, agent.pid))
-  return { id: `${kind}:${agent.pid}`, label: where ? `${name} · ${where}` : name, agent: kind }
+  return { id: `${kind}:${agent.pid}`, label: where ? `${name} · ${where}` : name, agent: kind, ...(kind === 'other' ? { provider: name } : {}) }
 }
 
 /** Whether `pid` is `ancestor` or runs below it, as a script's own pid runs below `timeout` or `nice`. */

@@ -6,7 +6,7 @@
 // description and the end of each command are kept.
 import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { cleanCommand } from './command'
 import { readCodexCommand } from './codex'
 import type { Session } from './protocol'
@@ -22,10 +22,16 @@ const CODEX_INDEX_MS = 30_000
 const SLACK_MS = 3_000
 /** A command starts this soon after it is asked for, when nobody had to approve it. */
 const NEAR_MS = 2_000
+/** The folders of transcripts are listed again this often when looking for new conversations. */
+const RECENT_INDEX_MS = 30_000
+/** The conversations read for what they ran: the newest ones, and no more than this together on the first read. */
+const RECENT = { files: 24, bytes: 96 * 1024 * 1024 }
 /** A process name shorter than this is found inside too many commands to say which one it is. */
 const MIN_CONTAINED = 6
 
 export interface End {
+  /** When the agent wrote that it ended. */
+  at?: number
   exitCode?: number
   /** A tool can report a failure or cancellation without a process exit code. */
   status?: 'failed' | 'cancelled'
@@ -39,11 +45,26 @@ export interface Ask {
   /** What the agent said the command is for. */
   description?: string
   at: number
+  /** The folder the conversation was in. */
+  cwd?: string
+  /** The file a command sent to the background writes to. */
+  output?: string
   end?: End
+}
+
+/** A command as its conversation tells it, for a job nothing else saw. */
+export interface Recorded {
+  agent: 'claude' | 'codex'
+  sessionId: string
+  helper?: string
+  ask: Ask
+  /** Whether the conversation is still open, so a command without an end may still run. */
+  open: boolean
 }
 
 interface Line {
   type?: string
+  cwd?: string
   timestamp?: string
   aiTitle?: string
   customTitle?: string
@@ -69,6 +90,9 @@ function textOf(content: unknown): string {
 }
 
 const BACKGROUND = /running in background with ID|moved to the background|manually backgrounded/i
+const OUTPUT = /written to: ([^\n]+?\.output)\b/
+/** The tools Claude runs commands with; PowerShell only on Windows. */
+const COMMAND_TOOLS = new Set(['Bash', 'PowerShell'])
 const NOTICE = /<tool-use-id>([\w-]+)<\/tool-use-id>[\s\S]*?<status>(\w+)<\/status>(?:[\s\S]*?\(?exit code (\d+)\)?)?/
 
 /** One transcript, read as it grows. */
@@ -78,6 +102,7 @@ export class Transcript {
   private offset = 0
   private rest = Buffer.alloc(0)
   private clock = 0
+  private cwd: string | undefined
 
   constructor(readonly path: string, private readonly agent: Session['agent']) {}
 
@@ -137,7 +162,7 @@ export class Transcript {
     }
     // The bulk of a transcript is requests and attachments: most lines are dropped unparsed.
     if (raw.startsWith('{"type":"api-request')) return
-    if (!/"name":"Bash"|"tool_result"|"ai-title"|"custom-title"|<task-notification>/.test(raw)) return
+    if (!/"name":"(?:Bash|PowerShell)"|"tool_result"|"ai-title"|"custom-title"|<task-notification>/.test(raw)) return
     let line: Line
     try {
       line = JSON.parse(raw) as Line
@@ -147,13 +172,14 @@ export class Transcript {
     // Some lines carry no time: they were written right after the one before.
     const at = line.timestamp ? Date.parse(line.timestamp) : Number.NaN
     if (Number.isFinite(at)) this.clock = at
+    if (line.cwd) this.cwd = line.cwd
     if (line.type === 'ai-title' && line.aiTitle) this.title = line.aiTitle
     else if (line.type === 'custom-title' && line.customTitle) this.title = line.customTitle
-    else if (line.type === 'call-started' && line.toolUseId && line.name === 'Bash') this.ask(line.toolUseId, line.input)
+    else if (line.type === 'call-started' && line.toolUseId && COMMAND_TOOLS.has(line.name ?? '')) this.ask(line.toolUseId, line.input)
     if (raw.includes('<task-notification>') && line.type !== 'assistant') this.notice(raw)
     if (!Array.isArray(line.message?.content)) return
     for (const part of line.message.content as Part[]) {
-      if (part?.type === 'tool_use' && part.name === 'Bash' && part.id) this.ask(part.id, part.input)
+      if (part?.type === 'tool_use' && COMMAND_TOOLS.has(part.name ?? '') && part.id) this.ask(part.id, part.input)
       else if (part?.type === 'tool_result' && part.tool_use_id) this.result(part)
     }
   }
@@ -161,7 +187,7 @@ export class Transcript {
   private ask(id: string, input: Line['input']): void {
     if (this.asks.has(id) || typeof input?.command !== 'string') return
     const description = typeof input.description === 'string' ? input.description.trim() : ''
-    this.asks.set(id, { id, command: cleanCommand(input.command), description: description || undefined, at: this.clock })
+    this.asks.set(id, { id, command: cleanCommand(input.command), description: description || undefined, at: this.clock, cwd: this.cwd })
   }
 
   private result(part: Part): void {
@@ -169,9 +195,13 @@ export class Transcript {
     if (!ask) return
     const text = textOf(part.content)
     // Sent to the background: it goes on, and a notification will say how it ended.
-    if (!part.is_error && BACKGROUND.test(text.slice(0, 300))) return
+    if (!part.is_error && BACKGROUND.test(text.slice(0, 300))) {
+      ask.output = OUTPUT.exec(text)?.[1]
+      return
+    }
     const code = /^\s*(?:Error: )?Exit code (\d+)/.exec(text)?.[1]
     ask.end = {
+      at: this.clock,
       exitCode: part.is_error ? (code === undefined ? undefined : Number(code)) : 0,
       status: part.is_error ? 'failed' : undefined,
       text: text.replace(/^\s*(?:Error: )?Exit code \d+\s*/, '').slice(-4_000)
@@ -183,6 +213,7 @@ export class Transcript {
     const ask = this.asks.get(id)
     if (!ask || status === 'running') return
     ask.end = {
+      at: this.clock,
       exitCode: code !== undefined ? Number(code) : status === 'completed' ? 0 : undefined,
       status: status === 'failed' ? 'failed' : ['stopped', 'cancelled', 'killed'].includes(status) ? 'cancelled' : undefined,
       text: ''
@@ -310,29 +341,90 @@ export class Agents {
     return { title: main.title, ask }
   }
 
+  private recent: { at: number; files: { path: string; agent: 'claude' | 'codex'; sessionId: string; helper?: string; mtime: number; size: number }[] } = { at: 0, files: [] }
+
+  /** The conversations written since then, newest first. */
+  private recentFiles(since: number) {
+    if (Date.now() - this.recent.at < RECENT_INDEX_MS) return this.recent.files
+    const files: typeof this.recent.files = []
+    const add = (path: string, agent: 'claude' | 'codex', sessionId: string) => {
+      const stat = statSync(path, { throwIfNoEntry: false })
+      if (stat && stat.mtimeMs >= since) files.push({ path, agent, sessionId, mtime: stat.mtimeMs, size: Math.min(stat.size, FIRST_READ) })
+    }
+    const root = join(this.home, '.claude', 'projects')
+    for (const folder of namesIn(root)) {
+      for (const name of namesIn(join(root, folder))) if (name.endsWith('.jsonl')) add(join(root, folder, name), 'claude', basename(name, '.jsonl'))
+    }
+    // What a subagent runs is in a file of its own beside the conversation's.
+    for (const { path, sessionId } of [...files]) {
+      const helpers = join(path.replace(/\.jsonl$/, ''), 'subagents')
+      for (const name of namesIn(helpers)) if (name.endsWith('.jsonl')) add(join(helpers, name), 'claude', sessionId)
+    }
+    for (const path of this.codexFiles()) {
+      const id = /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/.exec(path)?.[1]
+      if (id) add(path, 'codex', id)
+    }
+    files.sort((a, b) => b.mtime - a.mtime)
+    let bytes = 0
+    this.recent = { at: Date.now(), files: files.slice(0, RECENT.files).filter(({ size }) => (bytes += size) <= RECENT.bytes) }
+    return this.recent.files
+  }
+
+  /** The Claude conversations some process has open, on any system. */
+  private openSessions(): Set<string> {
+    const open = new Set<string>()
+    const root = join(this.home, '.claude', 'sessions')
+    for (const name of namesIn(root)) {
+      const pid = Number(basename(name, '.json'))
+      if (!name.endsWith('.json') || !pid) continue
+      try {
+        process.kill(pid, 0)
+        const { sessionId } = JSON.parse(readFileSync(join(root, name), 'utf8')) as { sessionId?: string }
+        if (sessionId) open.add(sessionId)
+      } catch {
+        // Closed without removing its file.
+      }
+    }
+    return open
+  }
+
+  /** What the conversations of this machine ran lately. Between files it lets go: the first read can be long. */
+  async recorded(since: number): Promise<Recorded[]> {
+    const found: Recorded[] = []
+    const open = this.openSessions()
+    for (const { path, agent, sessionId } of this.recentFiles(since)) {
+      const { asks } = this.open(path, agent)
+      const inside = basename(dirname(path)) === 'subagents'
+      const helper = inside ? helperName(path.replace(/\.jsonl$/, '.meta.json')) : undefined
+      for (const ask of asks.values()) found.push({ agent, sessionId, helper, ask, open: open.has(sessionId) })
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    return found
+  }
+
+  /** Every Codex rollout on this machine, listed again at most every `CODEX_INDEX_MS` unless `now`. */
+  private codexFiles(now = false): string[] {
+    if (!now && Date.now() - this.codexScannedAt < CODEX_INDEX_MS) return this.codexPaths
+    this.codexScannedAt = Date.now()
+    this.codexPaths = []
+    for (const folder of ['sessions', 'archived_sessions']) {
+      try {
+        for (const file of readdirSync(join(this.codexHome, folder), { recursive: true, withFileTypes: true })) {
+          if (file.isFile() && file.name.startsWith('rollout-') && file.name.endsWith('.jsonl')) this.codexPaths.push(join(file.parentPath, file.name))
+        }
+      } catch {
+        // The sessions folder may not exist yet.
+      }
+    }
+    return this.codexPaths
+  }
+
   private codexPathOf(id: string): string | undefined {
     const key = `codex:${id}`
     const known = this.paths.get(key)
     if (known && statSync(known, { throwIfNoEntry: false })) return known
     if (known) this.paths.delete(key)
-    if (Date.now() - this.codexScannedAt >= CODEX_INDEX_MS || known) {
-      this.codexScannedAt = Date.now()
-      this.codexPaths = []
-      for (const folder of ['sessions', 'archived_sessions']) {
-        const root = join(this.codexHome, folder)
-        try {
-          const files = readdirSync(root, { recursive: true, withFileTypes: true })
-          for (const file of files) {
-            if (file.isFile() && file.name.startsWith('rollout-') && file.name.endsWith('.jsonl')) {
-              this.codexPaths.push(join(file.parentPath, file.name))
-            }
-          }
-        } catch {
-          // The sessions folder may not exist yet.
-        }
-      }
-    }
-    const path = this.codexPaths.find((file) => file.endsWith(`-${id}.jsonl`))
+    const path = this.codexFiles(Boolean(known)).find((file) => file.endsWith(`-${id}.jsonl`))
     if (path) this.paths.set(key, path)
     return path
   }
@@ -354,6 +446,14 @@ export class Agents {
       this.codex = { stamp, titles }
     }
     return this.codex.titles.get(id)
+  }
+}
+
+function namesIn(folder: string): string[] {
+  try {
+    return readdirSync(folder)
+  } catch {
+    return []
   }
 }
 
