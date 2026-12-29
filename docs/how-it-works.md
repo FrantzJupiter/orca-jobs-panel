@@ -35,8 +35,10 @@ their whole duration when the steps are not known. Logs that each run overwrites
 The panel lists jobs by the conversation that started them, with active conversations first.
 Running jobs, waits, and lookups stay visible even when their conversation is collapsed. **Show more
 jobs** reveals the ones that ended. Running jobs use the accent colour,
-passed jobs are green, failed jobs are red, and waiting or stalled jobs are amber. Each state
-has a mark beside it. The arrow on a job opens its command, project, exit code, steps and output.
+passed jobs are green, failed jobs are red, and waiting or stalled jobs are amber. A job that
+exited well but counted failures is red too. The bar on the left of a running job has one slice for
+each step it knows, and the one on a conversation has one for each of its jobs, newest first; past
+12, the slices show each colour's share. Each state has a mark beside it. The arrow on a job opens its command, project, exit code, steps and output.
 
 - **Who and what for** come from the agent's own files, read locally and never sent anywhere
   (`src/agents.ts`). The session id is in the command's environment (`CLAUDE_CODE_SESSION_ID`,
@@ -61,7 +63,7 @@ has a mark beside it. The arrow on a job opens its command, project, exit code, 
   commands such as `bun run build` inside `tauri build` are grouped into the outer job. The
   scripts it runs are its steps: the innermost ones running at each read, done when they are gone.
   The bar and the time left come from earlier runs of the same command; the first run has no
-  total, so the bar stays indeterminate and the card counts the steps done.
+  total, so the bar fills in a loop until it ends (it stays empty with animations off).
 - **Any command an agent runs for long** (`agentSeconds`, 20 s by default, `0` turns it off) is a
   job too when it has a discoverable local shell, named by the command it was asked to run
   (read from Claude's `eval '…'` or Codex's `-lc`, without the `cd`, `source`, `VAR=` and

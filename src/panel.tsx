@@ -69,6 +69,8 @@ const heights = atom<Record<string, number>>({})
 const slide = atom(0)
 /** The `animations` setting: off, everything changes at once. */
 const animated = atom(true)
+/** How far the bar of a job without an estimate is in its loop: which pass, and how full. */
+const sweep = atom({ pass: 0, value: 0 })
 
 /** How much of each agent's plan is used; null until the first reading. */
 const usage = atom<UsageLine[] | null>(null)
@@ -102,6 +104,9 @@ const CASCADE = 140
 /** No taller than the shortest running card, so what follows never moves back. */
 const ENTER = { px: 84, ms: 180 }
 const LEAVE = { px: 48, ms: 180 }
+/** The loop of a bar without an estimate. Orca slides a bar to its new value in 300 ms, so a few values a second
+ *  look continuous, and each costs one render. */
+const SWEEP = { values: [0, 30, 65, 100], ms: 300, restMs: 600 }
 /** How often an open panel asks for the agents' usage; the worker keeps the last reading for as long. */
 const USAGE_MS = 3 * 60_000
 /** Group of the jobs no agent could be tied to: logs without a meta.json, or commands run by hand. */
@@ -174,14 +179,55 @@ function play(id: string, ms: number, show: Play['show'], done: Play['done']): v
 
 /** Runs a change now, or with the next frame while something moves: between frames it would hold the render. */
 function onFrame(change: () => void): void {
-  if (!clockRun) return change()
+  if (!clockRun && !justSwept()) return change()
   queued.push(change)
+  startClock()
 }
 
 /** Waits until nothing moves and the last render is old enough for the next to be drawn at once. */
 async function calm(): Promise<void> {
   while (clockRun) await clockRun
   await pause(FRAME_MS)
+  if (justSwept()) await pause(FRAME_MS)
+}
+
+let sweepRun: Promise<void> | undefined
+let sweptAt = Number.NEGATIVE_INFINITY
+let isVisible = () => true
+
+/** The loop drew a moment ago: another render right now would wait on a timer. */
+function justSwept(): boolean {
+  return performance.now() - sweptAt < FRAME_MS
+}
+
+function sweeping(): boolean {
+  return read(animated) && isVisible() && (read(listing)?.answer.jobs.some((job) => job.status === 'running' && progressOf(job).percent === undefined) ?? false)
+}
+
+async function runSweep(): Promise<void> {
+  for (let step = 0; sweeping(); step = (step + 1) % SWEEP.values.length) {
+    const value = SWEEP.values[step] ?? 0
+    // A new pass is a new bar: the same one would slide back to empty.
+    const change = () => {
+      set(sweep, { pass: read(sweep).pass + (step === 0 ? 1 : 0), value })
+      sweptAt = performance.now()
+    }
+    if (clockRun) queued.push(change)
+    else change()
+    const ms = value === 100 ? SWEEP.restMs : SWEEP.ms
+    const asked = performance.now()
+    await pause(ms)
+    // No worker to keep the pace: stop here; the next refresh starts it again.
+    if (performance.now() - asked < ms / 2) return
+  }
+}
+
+/** Keeps the bars without an estimate moving while there is one to see. It is not one of the `plays`: those end,
+ *  and a refresh waits for them. */
+function startSweep(): void {
+  if (sweeping()) sweepRun ??= runSweep().finally(() => {
+    sweepRun = undefined
+  })
 }
 
 const endingTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -322,6 +368,7 @@ async function refresh(): Promise<void> {
       set(listing, { answer, history, key })
       if (previous?.key === key) animateChanges(previous.answer.jobs, answer.jobs)
       if (arriving) slideIn(arriving)
+      startSweep()
       set(error, null)
       const path = read(open)
       if (answer.jobs.some((job) => job.path === path)) await loadTail(path)
@@ -413,14 +460,20 @@ function toggle(path: string, isOpen: boolean): void {
 }
 
 export function setup(ctx: PanelContext): () => void {
+  let closed = false
+  isVisible = () => !closed && read(ctx.visible)
   ctx.subscriptions.push(plugin.on('jobs.changed', () => void refresh()))
-  const readAnimated = () => settings.get('animations').then((value) => set(animated, value !== false), () => undefined)
+  const readAnimated = () => settings.get('animations').then((value) => {
+    set(animated, value !== false)
+    startSweep()
+  }, () => undefined)
   ctx.subscriptions.push(settings.onDidChange(() => void readAnimated()))
   void readAnimated()
   void refresh()
   void loadUsage()
   usageTimer = setInterval(() => void loadUsage(), USAGE_MS)
   return () => {
+    closed = true
     searching++
     clearInterval(usageTimer)
     for (const timer of endingTimers.values()) clearTimeout(timer)
@@ -563,7 +616,7 @@ function StopControl({ job }: { job: Job }) {
         {t('Parar este job e o que ele iniciou?')}
       </Text>
       <Row gap="xs">
-        <Button size="xs" variant="ghost" onPress={() => set(confirming, '')}>
+        <Button size="xs" variant="ghost" onPress={() => onFrame(() => set(confirming, ''))}>
           {t('Cancelar')}
         </Button>
         <Button size="xs" tone="danger" onPress={() => void stop(job)}>
@@ -648,13 +701,49 @@ function JobIdentity({ job, mark, tone, expanded }: { job: Job; mark: string; to
   )
 }
 
-function JobFrame({ tone, active, children }: { tone?: Tone; active: boolean; children: OrcaNode }) {
+/** More slices than this would be too thin to tell apart beside a card of two lines. */
+const MAX_SLICES = 12
+
+/** One slice each while they fit; past that, each colour keeps its share of the bar, and none is left out. */
+export function slicesOf(tones: (Tone | undefined)[]): (Tone | undefined)[] {
+  if (tones.length <= MAX_SLICES) return tones
+  const counts = new Map<Tone | undefined, number>()
+  for (const tone of tones) counts.set(tone, (counts.get(tone) ?? 0) + 1)
+  return [...counts].flatMap(([tone, count]) => Array.from({ length: Math.max(1, Math.round(count / tones.length * MAX_SLICES)) }, () => tone))
+}
+
+/** The coloured bar on the left of a card, split evenly from top to bottom. */
+function SideBar({ tones }: { tones: (Tone | undefined)[] }) {
+  return (
+    <Box width={2} shrink={false}>
+      {slicesOf(tones).map((tone) => <Box grow border={tone ?? true} background={tone ?? 'muted'} />)}
+    </Box>
+  )
+}
+
+function JobFrame({ tones, active, children }: { tones: (Tone | undefined)[]; active: boolean; children: OrcaNode }) {
   return (
     <Box direction="row" align="stretch" gap="xs" background={active ? 'card' : undefined} radius="md">
-      <Box width={2} shrink={false} border={tone ?? true} background={tone ?? 'muted'} />
+      <SideBar tones={tones} />
       <Box gap="xs" grow minWidth={0}>{children}</Box>
     </Box>
   )
+}
+
+/** A job's colour as a whole. While it runs, a failed step only makes it amber: it can still go on. */
+function jobTone(job: Job, now: number): Tone | undefined {
+  if (job.status === 'running') {
+    return jobHasFailures(job) || warning(job, now) || job.work === 'wait' || job.estimate?.overdue ? 'warning' : 'accent'
+  }
+  return job.status === 'passed' && jobHasFailures(job) ? 'danger' : STATE[job.status].tone
+}
+
+/** One colour per step while a job runs, or when it passed with a step that failed; otherwise the job's own. */
+function jobTones(job: Job, now: number): (Tone | undefined)[] {
+  const tone = jobTone(job, now)
+  const split = job.status === 'running' ? job.steps.length > 0 : job.status === 'passed' && job.steps.some((step) => step.state === 'failed')
+  if (!split) return [tone]
+  return job.steps.map(({ state }) => state === 'running' ? tone : state === 'done' ? 'success' : state === 'failed' ? 'danger' : undefined)
 }
 
 /** The one thing worth a warning while a job runs. */
@@ -668,16 +757,27 @@ function warning(job: Job, now: number): string {
   return ''
 }
 
-function RunningProgress({ job, now }: { job: Job; now: number }) {
-  const { estimate, steps } = job
-  const current = steps.find((step) => step.state === 'running')
+/** How far a running job is, by its estimate or else by its plan; no percentage when it has neither. */
+function progressOf({ estimate, steps }: Job) {
   const observed = steps.filter((step) => step.state === 'done' || step.state === 'failed')
   // Open-ended logs and process output can reveal new steps later.
   const hasPlan = steps.some((step) => step.state === 'pending')
   const estimated = estimate && !estimate.overdue
     ? Math.min(99, Math.round(estimate.progress * 100))
     : undefined
-  const percent = estimated ?? (hasPlan ? Math.round(observed.length / steps.length * 100) : undefined)
+  return { observed, hasPlan, estimated, percent: estimated ?? (hasPlan ? Math.round(observed.length / steps.length * 100) : undefined) }
+}
+
+/** The bar of a job with no end in sight fills from the left again and again. */
+function EndlessProgress({ label }: { label: string }) {
+  const { pass, value } = read(sweep)
+  return <Progress key={`pass-${pass}`} label={label} labelHidden value={read(animated) ? value : 0} />
+}
+
+function RunningProgress({ job, now }: { job: Job; now: number }) {
+  const { estimate, steps } = job
+  const current = steps.find((step) => step.state === 'running')
+  const { observed, hasPlan, estimated, percent } = progressOf(job)
   const status = estimated !== undefined
     ? t('≈{percent}% estimado', { percent: estimated })
     : hasPlan ? t('{done}/{total} etapas', { done: observed.length, total: steps.length }) : t('Sem previsão')
@@ -689,12 +789,12 @@ function RunningProgress({ job, now }: { job: Job; now: number }) {
     <Box background="muted" radius="sm" padding="xs" gap="xs">
       <Row justify="between" gap="xs">
         <Row gap="xs">
-          {percent === undefined ? <Spinner label={t('Em andamento, sem previsão')} labelHidden /> : null}
+          {percent === undefined && !read(animated) ? <Spinner label={t('Em andamento, sem previsão')} labelHidden /> : null}
           <Text size="xs" weight="semibold">{status}</Text>
         </Row>
         {remaining ? <Text size="xs" muted={!estimate?.overdue} tone={estimate?.overdue ? 'warning' : undefined}>{remaining}</Text> : null}
       </Row>
-      <Progress label={status} labelHidden value={percent ?? 0} />
+      {percent === undefined ? <EndlessProgress label={t('Em andamento, sem previsão')} /> : <Progress label={status} labelHidden value={percent} />}
       {shown.map((step) => <StepRow step={step} now={now} />)}
       {job.lastLine && job.lastLine !== current?.name ? <Text size="xs" muted truncate>{job.lastLine}</Text> : null}
     </Box>
@@ -708,7 +808,7 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
   const counted = tallyText(job)
   // Red belongs to jobs that ended: a script can go on after one of its steps fails.
   const failing = jobHasFailures(job)
-  const tone = failing || alert || waiting || job.estimate?.overdue ? 'warning' : 'accent'
+  const tone = jobTone(job, now)
   const tooltip = [title(job), job.session?.title, job.estimate?.basis, alert || job.lastLine].filter(Boolean).join(' · ')
   return (
     <Box gap="none">
@@ -719,12 +819,12 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
         </Row>
         <Box direction="row" gap="none" shrink={false}>
           {job.pid !== undefined && (!compact || isOpen) ? (
-            <IconButton icon="stop" label={t('Parar')} tooltip={t('Parar')} size="xs" tone="danger" onPress={() => set(confirming, job.path)} />
+            <IconButton icon="stop" label={t('Parar')} tooltip={t('Parar')} size="xs" tone="danger" onPress={() => onFrame(() => set(confirming, job.path))} />
           ) : null}
           <IconButton icon={isOpen ? 'collapse' : 'expand'} label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: title(job) })} tooltip={tooltip} size="xs" onPress={() => toggle(job.path, !isOpen)} />
         </Box>
       </Box>
-      <JobFrame tone={tone} active>
+      <JobFrame tones={jobTones(job, now)} active>
         <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
           <JobIdentity job={job} mark={waiting ? '◷' : '▶'} tone={tone} expanded={isOpen} />
           <RunningProgress job={job} now={now} />
@@ -771,7 +871,7 @@ function JobRow({ job, now }: { job: Job; now: number }) {
   ].filter(Boolean).join(' · ')
 
   return (
-    <JobFrame tone={tone} active={isOpen || justEnded(job)}>
+    <JobFrame tones={jobTones(job, now)} active={isOpen || justEnded(job)}>
       <Row gap="xs">
         <Box grow minWidth={0}>
           <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
@@ -858,6 +958,8 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
   const isNamed = read(named).includes(group.id)
   const agentJob = list.find((job) => job.session?.agent)
   const toggleJobs = () => onFrame(() => toggleConversation(group.id, additionalCount))
+  // By start, newest first: each job keeps its place in the bar and only its colour changes.
+  const tones = [...list].sort((a, b) => b.startedAt - a.startedAt || a.path.localeCompare(b.path)).map((job) => jobTone(job, now))
   const shownCount = read(revealed)[group.id] ?? (isExpanded ? additionalCount : 0)
   return (
     <Box gap="xs">
@@ -871,7 +973,7 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
                 label={t(isNamed ? 'Cortar o nome de {title}' : 'Ver o nome de {title}', { title: group.title })}
                 tooltip={isNamed ? t('Nome em uma linha') : t('Ver nome completo')}
                 size="xs"
-                onPress={() => set(named, isNamed ? read(named).filter((id) => id !== group.id) : [...read(named), group.id])}
+                onPress={() => onFrame(() => set(named, isNamed ? read(named).filter((id) => id !== group.id) : [...read(named), group.id]))}
               />
             ) : null}
             {!browsingHistory && list.some((job) => job.status !== 'running') ? (
@@ -883,14 +985,19 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
           </Box>
         </Box>
         <Surface>
-          <Pressable label={group.title} onPress={additionalCount > 0 ? toggleJobs : undefined}>
-            <Box gap="none">
-              <Text weight="semibold" truncate={!isNamed}>{group.title}</Text>
-              {agentJob ? (
-                <AgentLine job={agentJob} detail={agentJob.session?.label.split(' · ')[1]} />
-              ) : list[0] ? <AgentLine job={list[0]} name={group.from} /> : null}
+          <Box direction="row" align="stretch">
+            <SideBar tones={tones} />
+            <Box grow minWidth={0}>
+              <Pressable label={group.title} onPress={additionalCount > 0 ? toggleJobs : undefined}>
+                <Box gap="none">
+                  <Text weight="semibold" truncate={!isNamed}>{group.title}</Text>
+                  {agentJob ? (
+                    <AgentLine job={agentJob} detail={agentJob.session?.label.split(' · ')[1]} />
+                  ) : list[0] ? <AgentLine job={list[0]} name={group.from} /> : null}
+                </Box>
+              </Pressable>
             </Box>
-          </Pressable>
+          </Box>
         </Surface>
       </Box>
       {running.map((job) => <Entering job={job}><RunningCard job={job} now={now} /></Entering>)}
@@ -1025,13 +1132,10 @@ function UsageCell({ line, window }: { line: UsageLine; window: UsageWindow }) {
       <Box width={RING_PX} height={RING_PX} shrink={false}>
         <Image src={ringOf(used)} alt={reset ? t('{limit}, redefine {time}', { limit, time: reset }) : limit} size="full" />
       </Box>
-      <Box minWidth={0}>
-        <Row gap="xs">
-          <Text size="xs" weight="medium" tone={used >= FULL_LIMIT ? 'danger' : used >= NEAR_LIMIT ? 'warning' : undefined}>{used}%</Text>
-          <Text size="xs" muted>{t(WINDOW[kind].short)}</Text>
-        </Row>
-        {reset ? <Text size="xs" muted truncate>{reset}</Text> : null}
+      <Box shrink={false}>
+        <Text size="xs" weight="medium" tone={used >= FULL_LIMIT ? 'danger' : used >= NEAR_LIMIT ? 'warning' : undefined}>{used}%</Text>
       </Box>
+      {reset ? <Text size="xs" muted truncate>{reset}</Text> : null}
     </Row>
   )
 }
@@ -1043,6 +1147,10 @@ function UsageTable({ lines }: { lines: UsageLine[] }) {
   const share = (column: keyof typeof SHARES) => `${Math.floor((SHARES[column] / whole) * 100)}%` as const
   return (
     <Box gap="xs">
+      <Box direction="row" gap="xs">
+        <Box width={share('name')} />
+        {kinds.map((kind) => <Box width={share(kind)} minWidth={0}><Text size="xs" muted>{t(WINDOW[kind].short)}</Text></Box>)}
+      </Box>
       {lines.map((line) => {
         const { icon: agentIcon } = AGENTS[line.agent]
         const icon = line.agent === 'codex' && env.theme.colorScheme === 'light' ? 'assets/codex-light.png' : agentIcon

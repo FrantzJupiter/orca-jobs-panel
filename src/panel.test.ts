@@ -173,3 +173,80 @@ test('a job that goes on after a step failed is not drawn as an ended failure', 
     await ui.unmount()
   }
 })
+
+interface Drawn { type: string; props?: Record<string, unknown>; children?: (Drawn | string)[] }
+
+/** The colours of each side bar, top to bottom: the slices of every box 2 px wide. */
+function sideBars(node: unknown): unknown[][] {
+  if (typeof node !== 'object' || node === null) return []
+  const { props, children = [] } = node as Drawn
+  if (props?.width === 2) return [children.map((slice) => typeof slice === 'string' ? slice : slice.props?.border)]
+  return children.flatMap(sideBars)
+}
+
+test('side bars show each step of a running job and each job of a conversation', async () => {
+  const running: Job = {
+    ...finished('Checks', alpha), status: 'running', startedAt: now - 10_000, modifiedAt: now,
+    steps: [{ name: 'lint', state: 'done' }, { name: 'types', state: 'running' }, { name: 'e2e', state: 'pending' }]
+  }
+  const partly: Job = { ...finished('Specs', alpha), startedAt: now - 60_000, status: 'passed', tally: { passed: 7, failed: 1, total: 8, unit: 'steps' } }
+  const failedStep: Job = {
+    ...finished('Nightly', alpha), startedAt: now - 90_000, status: 'passed',
+    steps: [{ name: 'lint', state: 'done' }, { name: 'e2e', state: 'failed' }, { name: 'upload', state: 'skipped' }]
+  }
+  const passed: Job = { ...finished('Build', alpha), status: 'passed' }
+  const ui = await mount(panel, { locale: 'pt-BR', host: mockHost({ settings: { animations: false }, requests: {
+    'jobs.locale': { ok: true },
+    'jobs.list': { jobs: [passed, partly, running, failedStep], dirs: ['/logs'], readAt: now, finishedCount: 3 }
+  } }) })
+  try {
+    await ui.press({ label: 'Abrir Carrinho' })
+    assert.deepEqual(sideBars(ui.tree()), [
+      ['accent', 'danger', 'danger', 'success'],
+      ['success', 'accent', true],
+      ['success'],
+      ['danger'],
+      ['success', 'danger', true]
+    ])
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('a long side bar keeps the share of each colour and never drops one', () => {
+  const many = panel.slicesOf([...Array<'success'>(59).fill('success'), 'danger'])
+  assert.equal(many.filter((tone) => tone === 'danger').length, 1)
+  assert.ok(many.length <= 14)
+  assert.deepEqual(panel.slicesOf(['danger', undefined]), ['danger', undefined])
+})
+
+test('the bar of a job without an estimate fills in a loop, and only then', async () => {
+  /** The bar's value once the loop was given `passes` pauses: Orca's tests wait for a panel to come to rest. */
+  const barAfter = async (passes: number, job: Partial<Job>, animations = true) => {
+    let pauses = 0
+    const ui = await mount(panel, { locale: 'pt-BR', host: mockHost({ settings: { animations }, requests: {
+      'jobs.locale': { ok: true },
+      'jobs.pause': async ({ ms }: { ms: number }) => {
+        if (ms > 100 && ++pauses < passes) await new Promise((resolve) => setTimeout(resolve, ms * 0.6))
+        return { ok: true as const }
+      },
+      'jobs.list': { jobs: [{ ...finished('Compiling app', alpha), status: 'running', modifiedAt: now, ...job }], dirs: ['/logs'], readAt: now, finishedCount: 0 }
+    } }) })
+    try {
+      await ui.settled()
+      assert.deepEqual(ui.errors, [])
+      assert.deepEqual(ui.warnings, [])
+      return { value: ui.find({ type: 'Progress' })?.props.value, pauses, spins: ui.find({ type: 'Spinner' }) !== null }
+    } finally {
+      await ui.unmount()
+    }
+  }
+  const values = []
+  for (const passes of [1, 2, 3, 4, 5]) values.push((await barAfter(passes, {})).value)
+  assert.deepEqual(values, [0, 30, 65, 100, 0])
+  assert.deepEqual(await barAfter(3, {}, false), { value: 0, pauses: 0, spins: true })
+  assert.deepEqual(await barAfter(3, { steps: [{ name: 'lint', state: 'done' }, { name: 'e2e', state: 'pending' }] }), { value: 50, pauses: 0, spins: false })
+  assert.equal((await barAfter(3, { status: 'passed' })).pauses, 0)
+})
