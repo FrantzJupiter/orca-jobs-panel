@@ -79,8 +79,6 @@ let usageTimer: ReturnType<typeof setInterval> | undefined
 /** Conversations whose whole name is shown, by id. */
 const named = atom<string[]>([])
 
-/** A conversation name longer than this is cut in the header, so it gets a button to show it whole. */
-const NAME_FITS = 30
 
 /** A running job that wrote nothing for this long is flagged: it may be stuck. */
 const QUIET_MS = 2 * 60_000
@@ -760,6 +758,8 @@ function JobFrame({ tones, active, children }: { tones: (Tone | undefined)[]; ac
 
 /** A job's colour as a whole. While it runs, a failed step only makes it amber: it can still go on. */
 function jobTone(job: Job, now: number): Tone | undefined {
+  // Grey: neither running nor in need of attention.
+  if (job.queued) return undefined
   if (job.status === 'running') {
     return jobHasFailures(job) || warning(job, now) || job.work === 'wait' || job.estimate?.overdue ? 'warning' : 'accent'
   }
@@ -769,13 +769,14 @@ function jobTone(job: Job, now: number): Tone | undefined {
 /** One colour per step while a job runs, or when it passed with a step that failed; otherwise the job's own. */
 function jobTones(job: Job, now: number): (Tone | undefined)[] {
   const tone = jobTone(job, now)
-  const split = job.status === 'running' ? job.steps.length > 0 : job.status === 'passed' && job.steps.some((step) => step.state === 'failed')
+  const split = job.queued ? false : job.status === 'running' ? job.steps.length > 0 : job.status === 'passed' && job.steps.some((step) => step.state === 'failed')
   if (!split) return [tone]
   return job.steps.map(({ state }) => state === 'running' ? tone : state === 'done' ? 'success' : state === 'failed' ? 'danger' : undefined)
 }
 
 /** The one thing worth a warning while a job runs. */
 function warning(job: Job, now: number): string {
+  if (job.queued) return ''
   const slow = job.steps.find(
     (step) => step.state === 'running' && step.expectedMs && step.expectedMs > 10_000 && step.startedAt && now - step.startedAt > step.expectedMs * SLOW_FACTOR
   )
@@ -798,7 +799,7 @@ function progressOf({ estimate, steps }: Job) {
 
 /** Whether a running job's bar goes round: nothing says how far it is, and it is expected to end. A server is not. */
 function goesRound(job: Job): boolean {
-  return job.work !== 'server' && progressOf(job).percent === undefined
+  return !job.queued && job.work !== 'server' && progressOf(job).percent === undefined
 }
 
 /** A stretch of the thin bar, 4 px high. Orca paints a box's full colour only on its 1 px border, so a solid line
@@ -873,13 +874,13 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
   const failing = jobHasFailures(job)
   const tone = jobTone(job, now)
   const tooltip = [title(job), job.session?.title, job.estimate?.basis, alert || job.lastLine].filter(Boolean).join(' · ')
-  const since = <Text size="xs" muted>{waiting ? `${t('Em espera')} · ` : `${t('Iniciou')} `}<RelativeTime at={job.startedAt} /></Text>
+  const since = <Text size="xs" muted>{job.queued ? `${t('Na fila')} ` : waiting ? `${t('Em espera')} · ` : `${t('Iniciou')} `}<RelativeTime at={job.queued?.since ?? job.startedAt} /></Text>
   return (
     <JobFrame tones={jobTones(job, now)} active>
       <Row gap="xs">
         <Box grow minWidth={0}>
           <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-            <JobIdentity job={job} mark={waiting ? '◷' : '▶'} tone={tone} expanded={isOpen} since={since} />
+            <JobIdentity job={job} mark={waiting || job.queued ? '◷' : '▶'} tone={tone} expanded={isOpen} since={since} />
           </Pressable>
         </Box>
         <Box direction="row" gap="none" shrink={false}>
@@ -894,7 +895,12 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
       </Row>
       {/* A second target, so the progress lights up under the pointer too: the buttons above cannot be inside one. */}
       <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-        <RunningProgress job={job} now={now} />
+        {job.queued ? (
+          <Text size="xs" muted truncate={!isOpen}>
+            {job.queued.behind ? t('Atrás de: {job}', { job: job.queued.behind }) : t('Esperando memória livre')}
+            {job.queued.leftMs ? ` · ${t('falta {time}', { time: about(job.queued.leftMs) })}` : ''}
+          </Text>
+        ) : <RunningProgress job={job} now={now} />}
         {failing ? <Text size="xs" tone="warning" weight="medium">{t('Já teve falha, mas continua rodando')}</Text> : null}
         {counted ? <Text size="xs" muted truncate={!isOpen}>{counted}</Text> : null}
         {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
@@ -964,15 +970,17 @@ function JobRow({ job, now }: { job: Job; now: number }) {
 /** How many run, failed and went well, each in its state's colour; `brief` leaves only the numbers. */
 function Counts({ list, brief = false }: { list: Job[]; brief?: boolean }) {
   const of = (status: JobStatus) => list.filter((job) => job.status === status).length
-  const [running, failed, passed] = [of('running'), of('failed'), of('passed')]
-  const parts: { text: string; tone: 'accent' | 'danger' | 'success' }[] = []
+  const queued = list.filter((job) => job.status === 'running' && job.queued).length
+  const [running, failed, passed] = [of('running') - queued, of('failed'), of('passed')]
+  const parts: { text: string; tone?: 'accent' | 'danger' | 'success' }[] = []
   if (running) parts.push({ text: `● ${running}${brief ? '' : ` ${t('rodando')}`}`, tone: 'accent' })
+  if (queued) parts.push({ text: `◷ ${queued}${brief ? '' : ` ${t('na fila')}`}` })
   if (failed) parts.push({ text: `✗ ${failed}${brief ? '' : ` ${t(failed === 1 ? 'falha' : 'falhas')}`}`, tone: 'danger' })
   if (passed) parts.push({ text: `✓ ${passed}`, tone: 'success' })
   return (
     <Row gap="sm">
       {parts.map(({ text, tone }) => (
-        <Text size="xs" weight="medium" tone={tone}>
+        <Text size="xs" weight="medium" tone={tone} muted={!tone}>
           {text}
         </Text>
       ))}
@@ -1033,9 +1041,11 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
   waiting.sort((a, b) => b.startedAt - a.startedAt || a.path.localeCompare(b.path))
   const additionalCount = failed.length + finished.length
   const isExpanded = read(expanded).includes(group.id)
-  const isNamed = read(named).includes(group.id)
+  // The whole name shows while the task is open; with no hidden jobs, its press does only that.
+  const isNamed = additionalCount > 0 ? isExpanded : read(named).includes(group.id)
   const agentJob = list.find((job) => job.session?.agent)
   const toggleJobs = () => onFrame(() => toggleConversation(group.id, additionalCount))
+  const toggleName = () => onFrame(() => set(named, isNamed ? read(named).filter((id) => id !== group.id) : [...read(named), group.id]))
   const shownCount = read(revealed)[group.id] ?? (isExpanded ? additionalCount : 0)
   return (
     <Box gap="xs">
@@ -1043,15 +1053,6 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
         <Box direction="row" justify="between" align="center" gap="xs" paddingX="sm">
           <Counts list={list} brief />
           <Box direction="row" gap="none" shrink={false}>
-            {group.title.length > NAME_FITS ? (
-              <IconButton
-                icon="more"
-                label={t(isNamed ? 'Cortar o nome de {title}' : 'Ver o nome de {title}', { title: group.title })}
-                tooltip={isNamed ? t('Nome em uma linha') : t('Ver nome completo')}
-                size="xs"
-                onPress={() => onFrame(() => set(named, isNamed ? read(named).filter((id) => id !== group.id) : [...read(named), group.id]))}
-              />
-            ) : null}
             {!browsingHistory && list.some((job) => job.status !== 'running') ? (
               <IconButton icon="delete" label={t('Limpar {title}', { title: group.title })} tooltip={t('Limpar os terminados desta conversa')} size="xs" onPress={() => void clear(list)} />
             ) : null}
@@ -1061,7 +1062,7 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
           </Box>
         </Box>
         <Surface>
-          <Pressable label={group.title} onPress={additionalCount > 0 ? toggleJobs : undefined}>
+          <Pressable label={group.title} onPress={additionalCount > 0 ? toggleJobs : toggleName}>
             <Box gap="none">
               <Text weight="semibold" truncate={!isNamed}>{group.title}</Text>
               {agentJob ? (

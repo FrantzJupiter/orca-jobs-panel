@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { about, duration, when } from './format'
+import { markQueued } from './queued'
 import { countsIn, countTests, estimate, inModelOrder, lastMeaningful, reasonOf, expandDirs, familyOf, ignoreMatcher, listJobs, median, statusOf, stepName, tallyOf } from './jobs'
 import { runCleanup } from './cleanup'
 import { closePhases, commandOf, findRunning, isWait, mergePhases, readProcs, stopTree } from './procs'
@@ -800,4 +801,12 @@ test('the commands of one agent call are one job, with a step for each', () => {
   assert.equal(going?.status, 'running')
   assert.equal(going?.pid, own.pid)
   assert.equal(going?.exitCode, undefined)
+})
+
+test('a job with a waiting place in the queue says what it waits for', () => {
+  const job = { path: 'a', status: 'running', pid: 10 } as Job
+  const ticket = (pid: number, state: 'running' | 'waiting', command: string) => ({ pid, state, command, order: 5, cwd: '/', needMb: 1, alone: false, currentMb: 0, expectedMs: 60_000, runningSince: 1000 })
+  const procs = new Map([[11, { pid: 11, ppid: 10, startedAt: 0, args: [] }], [10, { pid: 10, ppid: 1, startedAt: 0, args: [] }]])
+  markQueued([job], [ticket(20, 'running', 'bun run build'), ticket(11, 'waiting', 'bun test')], procs, 31_000)
+  assert.deepEqual(job.queued, { since: 5, behind: 'bun run build', leftMs: 30_000 })
 })

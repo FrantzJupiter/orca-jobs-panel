@@ -8,6 +8,8 @@ import { runCleanup } from './cleanup'
 import { alive, closePhases, findRunning, jobOf, mergePhases, readProcs, stopTree } from './procs'
 import { Agents } from './agents'
 import { recordedJobs } from './recorded'
+import { markQueued } from './queued'
+import { readTickets } from './cli/queue'
 import { JobHistory } from './history'
 import { describeJobs, unsettled } from './origin'
 import { namesForLocale, parseNames } from './names'
@@ -355,6 +357,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
     const ownNames = parseNames(nameSetting)
     describeJobs(jobs, agents, ownNames)
+    markQueued(visible, readTickets(), procs, now)
     // A run stopped from the panel whose script wrote no end line: it was cancelled, it did not stall.
     for (const job of visible) {
       if (cancelled.has(job.path) && (job.status === 'running' || job.status === 'idle') && (job.pid === undefined || !alive(job.pid, job.startedAt))) {

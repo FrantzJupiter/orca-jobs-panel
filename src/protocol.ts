@@ -174,6 +174,8 @@ export interface Job {
   shell?: { pid: number; startedAt: number }
   /** The logs of a job made of several, one for each command of the call, in the order they started. */
   logs?: string[]
+  /** It waits for its turn: since when, behind which command, and how long that one should still take. */
+  queued?: { since: number; behind?: string; leftMs?: number }
   /** The subagent that ran it, when it was not the conversation itself. */
   helper?: string
   /** Where a `jobrun` command ran; `dir` is the folder of its log. */

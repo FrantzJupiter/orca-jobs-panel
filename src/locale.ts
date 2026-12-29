@@ -4,6 +4,11 @@ export function language(locale: string): 'pt' | 'en' {
 }
 
 const EN = {
+  'Na fila': 'Queued',
+  'na fila': 'queued',
+  'Atrás de: {job}': 'Behind: {job}',
+  'falta {time}': '{time} left',
+  'Esperando memória livre': 'Waiting for free memory',
   'Atividade dos agentes': 'Agent activity',
   'Limite restante': 'Limit left',
   'Esconder o uso': 'Hide usage',
@@ -81,10 +86,6 @@ const EN = {
   'O processo já tinha terminado.': 'The process has already ended.',
   'Fechar detalhes de {title}': 'Hide details for {title}',
   'Ver detalhes de {title}': 'Show details for {title}',
-  'Nome em uma linha': 'Show name on one line',
-  'Ver nome completo': 'Show full name',
-  'Cortar o nome de {title}': 'Shorten the name of {title}',
-  'Ver o nome de {title}': 'Show the name of {title}',
   Abrir: 'Expand',
   Fechar: 'Collapse',
   'Abrir {title}': 'Expand {title}',

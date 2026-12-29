@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.5 - 2026-12-29
+
+- A command waiting in the queue says so: a clock, how long it has waited and what it waits for, a grey bar,
+  and its own count beside the task's others, instead of looking like it runs.
+- A task's three dots are gone: pressing its name opens its other jobs and shows the whole name.
+
 ## 0.12.4 - 2026-12-29
 
 - Pressing a task's name only opens and closes its jobs again, without lighting them up.
