@@ -752,3 +752,16 @@ test('a scratch folder of loose logs is not a run; a folder named after one run 
   }
   assert.deepEqual(listJobs([root], { limit: 10 }).map((job) => job.name), ['nightly-2026-12-04-1608'])
 })
+
+test('one request paces a whole animation, and a panel that asks midway joins it', async () => {
+  const worker = await mountWorker(main, { host: mockHost({ settings: { dirs: mkdtempSync(join(tmpdir(), 'jobs-')), watch: 'no-such-command-xyz', agentSeconds: 0 } }) })
+  try {
+    const startedAt = Date.now()
+    await Promise.all([worker.request('jobs.beats', { at: [0, 20, 40, 60] }), worker.request('jobs.beats', { at: [0, 20] })])
+    assert.ok(Date.now() - startedAt >= 55)
+    const steps = worker.posts.flatMap(({ event, payload }) => event === 'jobs.beat' ? [payload] : [])
+    assert.deepEqual(steps, [{ step: 0 }, { step: 1 }, { step: 2 }])
+  } finally {
+    await worker.deactivate()
+  }
+})

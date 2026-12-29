@@ -46,6 +46,8 @@ const DEFAULT_WATCH = 'tauri build\ncargo build\ncargo test\nbun run build\nbuil
 const USAGE_FRESH_MS = 150_000
 /** The longest the panel may ask to wait. */
 const PAUSE_MAX_MS = 1_000
+/** Bounds of one `jobs.beats`: Orca drops a worker's posts past 200 every 10 s, `jobs.changed` among them. */
+const BEATS = { max: 24, ms: 3_000 }
 
 type History = Record<string, PastRun[]>
 type Snapshot = {
@@ -390,6 +392,22 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('jobs.pause', ({ ms }) => new Promise((resolve) => {
     setTimeout(() => resolve({ ok: true }), Math.max(0, Math.min(PAUSE_MAX_MS, ms)))
   }))
+  let beats: Promise<{ ok: true }> | undefined
+  // Every open panel hears each beat, so one that asks midway joins what is playing.
+  orca.panels.handle('jobs.beats', ({ at }) => {
+    beats ??= (async () => {
+      const startedAt = Date.now()
+      for (const [step, offset] of at.slice(0, BEATS.max).entries()) {
+        await new Promise((resolve) => setTimeout(resolve, startedAt + Math.min(offset, BEATS.ms) - Date.now()))
+        // The last time is the end, when the panel may ask again.
+        if (step < at.length - 1) orca.panels.post('jobs.beat', { step })
+      }
+      return { ok: true } as const
+    })().finally(() => {
+      beats = undefined
+    })
+    return beats
+  })
   let usage: { lines: UsageLine[]; readAt: number } | undefined
   let usageRead: Promise<{ lines: UsageLine[] }> | undefined
   orca.panels.handle('usage.get', () => {

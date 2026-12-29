@@ -104,12 +104,19 @@ const CASCADE = 140
 /** No taller than the shortest running card, so what follows never moves back. */
 const ENTER = { px: 84, ms: 180 }
 const LEAVE = { px: 48, ms: 180 }
-/** A lap of a bar without an estimate, each moment one render. Orca slides a bar to its new value by itself, but
- *  nothing in it empties one from the left: that part goes in steps, as few as still read as movement. */
+/** A lap of a bar without an estimate. Orca slides a bar to its new value by itself, so filling takes a few renders;
+ *  nothing in it empties one from the left, so that part is drawn at 30 frames a second. Orca takes 200 renders from
+ *  a panel every 10 s: a lap must stay well under 20 a second. */
+const EMPTYING = { from: 780, frames: 14, frameMs: 33 }
 const LAP = [
-  { value: 0, gone: 0, ms: 40 }, { value: 40, gone: 0, ms: 220 }, { value: 75, gone: 0, ms: 220 }, { value: 100, gone: 0, ms: 240 },
-  ...[14, 29, 45, 62, 80].map((gone) => ({ value: 100, gone, ms: 80 }))
+  { at: 0, value: 0, gone: 0 }, { at: 40, value: 35, gone: 0 }, { at: 270, value: 70, gone: 0 }, { at: 500, value: 100, gone: 0 },
+  ...Array.from({ length: EMPTYING.frames }, (_, frame) => ({
+    at: EMPTYING.from + frame * EMPTYING.frameMs,
+    value: 100,
+    gone: Math.round(50 * (1 - Math.cos(Math.PI * (frame + 1) / (EMPTYING.frames + 1))))
+  }))
 ]
+const LAP_AT = [...LAP.map(({ at }) => at), EMPTYING.from + EMPTYING.frames * EMPTYING.frameMs]
 /** While the user types, the loop waits: its renders would hold back the ones of each key. */
 const TYPING_MS = 400
 /** How often an open panel asks for the agents' usage; the worker keeps the last reading for as long. */
@@ -216,31 +223,30 @@ function sweeping(): boolean {
   return read(animated) && isVisible() && (read(listing)?.answer.jobs.some((job) => job.status === 'running' && progressOf(job).percent === undefined) ?? false)
 }
 
-/** Draws one moment of the loop and waits; false when the loop must stop. */
-async function sweepTo(moment: { lap: number; value: number; gone: number }, ms: number): Promise<boolean> {
-  for (let held = heldUntil - performance.now(); held > 0; held = heldUntil - performance.now()) {
-    // Never a wait so short that the clock's rounding looks like a missing worker.
-    if (!await paced(Math.max(FRAME_MS, Math.ceil(held)))) return false
-  }
+/** Draws one moment of the lap, unless another render is about to be or just was: the next one makes up for it. */
+function sweepTo(step: number): void {
+  const moment = LAP[step]
+  if (!moment || performance.now() < heldUntil) return
   const change = () => {
-    set(sweep, moment)
+    const { lap } = read(sweep)
+    // The bar of a lap is new, as the last one would slide back to empty; past the start it is only the same lap.
+    set(sweep, { lap: moment.value < read(sweep).value ? lap + 1 : lap, value: moment.value, gone: moment.gone })
     sweptAt = performance.now()
   }
   if (clockRun) queued.push(change)
   else change()
-  return await paced(ms) && sweeping()
-}
-
-/** Waits; false when there is no worker to keep the pace. The next refresh starts the loop again. */
-async function paced(ms: number): Promise<boolean> {
-  const asked = performance.now()
-  await pause(ms)
-  return performance.now() - asked >= ms / 2
 }
 
 async function runSweep(): Promise<void> {
-  for (let lap = read(sweep).lap + 1; ; lap++) {
-    for (const { value, gone, ms } of LAP) if (!await sweepTo({ lap, value, gone }, ms)) return
+  while (sweeping()) {
+    const asked = performance.now()
+    try {
+      await plugin.request('jobs.beats', { at: LAP_AT })
+    } catch {
+      return
+    }
+    // Answered at once, nothing keeps the pace. The next refresh starts the loop again.
+    if (performance.now() - asked < FRAME_MS) return
   }
 }
 
@@ -486,6 +492,7 @@ export function setup(ctx: PanelContext): () => void {
   let closed = false
   isVisible = () => !closed && read(ctx.visible)
   ctx.subscriptions.push(plugin.on('jobs.changed', () => void refresh()))
+  ctx.subscriptions.push(plugin.on('jobs.beat', ({ step }) => sweepTo(step)))
   const readAnimated = () => settings.get('animations').then((value) => {
     set(animated, value !== false)
     startSweep()
