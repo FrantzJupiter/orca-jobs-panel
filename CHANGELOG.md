@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.3 - 2026-12-29
+
+- The time left on a running job is shorter, so its name is cut less.
+
 ## 0.13.2 - 2026-12-29
 
 - A clearer order on each job: its name with the time left, or how it ended, on the right, and under it its

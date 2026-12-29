@@ -857,7 +857,7 @@ function headline(job: Job): { value: string; tone?: Tone; number?: string } {
   if (!estimate) return { value: t('Sem previsão'), number }
   return estimate.overdue
     ? { value: t('Passou do previsto'), tone: 'warning', number }
-    : { value: t('Faltam {time}', { time: about(estimate.remainingMs) }), tone: 'accent', number }
+    : { value: about(estimate.remainingMs), tone: 'accent', number }
 }
 
 function RunningProgress({ job, now }: { job: Job; now: number }) {
