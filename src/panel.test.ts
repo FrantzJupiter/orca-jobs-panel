@@ -224,6 +224,21 @@ test('a long side bar keeps the share of each colour and never drops one', () =>
   assert.deepEqual(panel.slicesOf(['danger', undefined]), ['danger', undefined])
 })
 
+/** The stretches of the thin bar, left to right: each one's width, and `on` for the filled one. */
+function stretches(node: unknown): string[] {
+  if (typeof node !== 'object' || node === null) return []
+  const { props, children = [] } = node as Drawn
+  const parts = children as Drawn[]
+  if (props?.direction === 'row' && props.paddingY === 'xs' && parts.at(-1)?.props?.grow) {
+    return parts.map((part) => {
+      if (part.props?.grow) return 'rest'
+      const line = (part.children?.[0] as Drawn).children?.[0] as Drawn
+      return `${String(part.props?.width).replace('%', '')}${line.props?.border === 'accent' ? ' on' : ''}`
+    })
+  }
+  return parts.flatMap(stretches)
+}
+
 test('the bar of a job without an estimate fills and then empties from the left, and only then', async () => {
   const open = async (job: Partial<Job>, animations = true) => {
     let laps = 0
@@ -247,6 +262,7 @@ test('the bar of a job without an estimate fills and then empties from the left,
       ui,
       laps: () => laps,
       bars: () => ui.findAll({ type: 'Progress' }).map((bar) => bar.props.value),
+      thin: () => stretches(ui.tree()),
       spins: () => ui.find({ type: 'Spinner' }) !== null
     }
   }
@@ -254,19 +270,20 @@ test('the bar of a job without an estimate fills and then empties from the left,
   try {
     assert.ok(endless.laps() > 0)
     const bars = []
-    for (const step of [0, 1, 2, 3, 4, 17, 0]) {
+    for (const step of [0, 4, 9, 10, 14, 19]) {
       await endless.ui.post('jobs.beat', { step })
-      bars.push(endless.bars())
+      bars.push(endless.thin())
     }
-    // While it empties, what is gone comes first and then what is left of the full bar.
-    assert.deepEqual(bars, [[0], [35], [70], [100], [0, 100], [0, 100], [0]])
+    // It fills from the left, then what is gone comes first and what is left of the full bar after.
+    assert.deepEqual(bars, [['10 on', 'rest'], ['50 on', 'rest'], ['100 on', 'rest'], ['10', '90 on', 'rest'], ['50', '50 on', 'rest'], ['100', 'rest']])
+    assert.deepEqual(endless.bars(), [])
     assert.deepEqual(endless.ui.errors, [])
     assert.deepEqual(endless.ui.warnings, [])
   } finally {
     await endless.ui.unmount()
   }
   for (const { job, animations, bars, spins } of [
-    { job: {}, animations: false, bars: [0], spins: true },
+    { job: {}, animations: false, bars: [], spins: true },
     { job: { steps: [{ name: 'lint', state: 'done' }, { name: 'e2e', state: 'pending' }] }, animations: true, bars: [50], spins: false },
     { job: { status: 'passed' }, animations: true, bars: [], spins: false }
   ] satisfies { job: Partial<Job>; animations: boolean; bars: number[]; spins: boolean }[]) {

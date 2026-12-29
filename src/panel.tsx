@@ -69,8 +69,8 @@ const heights = atom<Record<string, number>>({})
 const slide = atom(0)
 /** The `animations` setting: off, everything changes at once. */
 const animated = atom(true)
-/** Where the bar of a job without an estimate is in its loop: which lap, how full, and how much has left from the left. */
-const sweep = atom({ lap: 0, value: 0, gone: 0 })
+/** The filled stretch of the bar of a job without an estimate, in percent of it. */
+const sweep = atom({ from: 0, to: 0 })
 
 /** How much of each agent's plan is used; null until the first reading. */
 const usage = atom<UsageLine[] | null>(null)
@@ -104,19 +104,13 @@ const CASCADE = 140
 /** No taller than the shortest running card, so what follows never moves back. */
 const ENTER = { px: 84, ms: 180 }
 const LEAVE = { px: 48, ms: 180 }
-/** A lap of a bar without an estimate. Orca slides a bar to its new value by itself, so filling takes a few renders;
- *  nothing in it empties one from the left, so that part is drawn at 30 frames a second. Orca takes 200 renders from
- *  a panel every 10 s: a lap must stay well under 20 a second. */
-const EMPTYING = { from: 780, frames: 14, frameMs: 33 }
-const LAP = [
-  { at: 0, value: 0, gone: 0 }, { at: 40, value: 35, gone: 0 }, { at: 270, value: 70, gone: 0 }, { at: 500, value: 100, gone: 0 },
-  ...Array.from({ length: EMPTYING.frames }, (_, frame) => ({
-    at: EMPTYING.from + frame * EMPTYING.frameMs,
-    value: 100,
-    gone: Math.round(50 * (1 - Math.cos(Math.PI * (frame + 1) / (EMPTYING.frames + 1))))
-  }))
-]
-const LAP_AT = [...LAP.map(({ at }) => at), EMPTYING.from + EMPTYING.frames * EMPTYING.frameMs]
+/** A lap of a bar without an estimate: it fills from the left, then empties from the left, both in the same steps.
+ *  Each one is a render, and Orca takes 200 from a panel every 10 s: these are 15 a second. */
+const SWEEP = { steps: 10, frameMs: 66 }
+const percents = Array.from({ length: SWEEP.steps }, (_, step) => Math.round((step + 1) / SWEEP.steps * 100))
+const LAP = [...percents.map((to) => ({ from: 0, to })), ...percents.map((from) => ({ from, to: 100 }))]
+/** When each moment is drawn, and then when the lap is over. */
+const LAP_AT = Array.from({ length: LAP.length + 1 }, (_, step) => step * SWEEP.frameMs)
 /** While the user types, the loop waits: its renders would hold back the ones of each key. */
 const TYPING_MS = 400
 /** How often an open panel asks for the agents' usage; the worker keeps the last reading for as long. */
@@ -228,9 +222,7 @@ function sweepTo(step: number): void {
   const moment = LAP[step]
   if (!moment || performance.now() < heldUntil) return
   const change = () => {
-    const { lap } = read(sweep)
-    // The bar of a lap is new, as the last one would slide back to empty; past the start it is only the same lap.
-    set(sweep, { lap: moment.value < read(sweep).value ? lap + 1 : lap, value: moment.value, gone: moment.gone })
+    set(sweep, moment)
     sweptAt = performance.now()
   }
   if (clockRun) queued.push(change)
@@ -804,16 +796,22 @@ function progressOf({ estimate, steps }: Job) {
   return { observed, hasPlan, estimated, percent: estimated ?? (hasPlan ? Math.round(observed.length / steps.length * 100) : undefined) }
 }
 
-/** The bar of a job with no end in sight goes round: it fills from the left, then empties from the left. */
-function EndlessProgress({ label }: { label: string }) {
-  const { lap, value, gone } = read(animated) ? read(sweep) : { lap: 0, value: 0, gone: 0 }
+/** A stretch of the thin bar, 4 px high. Orca paints a box's full colour only on its 1 px border, so a solid line
+ *  is a box 2 px high, and this is two of them. */
+function Stretch({ tone }: { tone?: Tone }) {
+  const line = <Box height={2} shrink={false} radius="full" border={tone ?? true} />
+  return <Box>{line}{line}</Box>
+}
+
+/** The bar of a job with no end in sight goes round. It is drawn here, since Orca's is 8 px high and cannot empty
+ *  from the left. */
+function EndlessProgress() {
+  const { from, to } = read(animated) ? read(sweep) : { from: 0, to: 0 }
   return (
-    <Box direction="row" gap="none">
-      {gone > 0 ? <Box width={`${gone}%`} shrink={false}><Progress label={label} labelHidden value={0} /></Box> : null}
-      <Box grow minWidth={0}>
-        {/* A new bar each lap: the same one would slide back to empty. */}
-        <Progress key={`lap-${lap}`} label={label} labelHidden value={value} />
-      </Box>
+    <Box direction="row" gap="none" paddingY="xs">
+      {from > 0 ? <Box width={`${from}%`} shrink={false}><Stretch /></Box> : null}
+      {to > from ? <Box width={`${to - from}%`} shrink={false}><Stretch tone="accent" /></Box> : null}
+      <Box grow minWidth={0}><Stretch /></Box>
     </Box>
   )
 }
@@ -838,7 +836,7 @@ function RunningProgress({ job, now }: { job: Job; now: number }) {
         </Row>
         {remaining ? <Text size="xs" muted={!estimate?.overdue} tone={estimate?.overdue ? 'warning' : undefined}>{remaining}</Text> : null}
       </Row>
-      {percent === undefined ? <EndlessProgress label={t('Em andamento, sem previsão')} /> : <Progress label={status} labelHidden value={percent} />}
+      {percent === undefined ? <EndlessProgress /> : <Progress label={status} labelHidden value={percent} />}
       {shown.map((step) => <StepRow step={step} now={now} />)}
       {job.lastLine && job.lastLine !== current?.name ? <Text size="xs" muted truncate>{job.lastLine}</Text> : null}
     </Box>

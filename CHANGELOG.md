@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The bar of a job without an estimate is half as thick, and fills and empties at the same pace.
+
 ## 0.12.1 - 2026-12-29
 
 - The usage section and `longrun status` show what is left of each limit, not what is spent. Rings empty as a
