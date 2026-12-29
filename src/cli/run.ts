@@ -6,6 +6,7 @@ import { createWriteStream, existsSync, fstatSync, mkdirSync } from 'node:fs'
 import { constants } from 'node:os'
 import { join } from 'node:path'
 import { duration } from '../format'
+import { commandOf } from '../procs'
 import { Cap, capAsked, capWorks, ceilingMb } from './cap'
 import { record } from './journal'
 import { readMemory, treeMb } from './memory'
@@ -140,7 +141,9 @@ export async function run(options: RunOptions): Promise<number> {
   }
 
   const path = options.log && !nested ? openLog(options, title) : undefined
-  const meta = { session: session ?? null, shell: path ? currentShell() : undefined, command: title, cwd, pid: process.pid, startedAt: Date.now() }
+  const shell = path ? currentShell() : undefined
+  const call = shell && { shell: { pid: shell.pid, startedAt: shell.startedAt }, asked: commandOf(shell) }
+  const meta = { session: session ?? null, ...call, command: title, cwd, pid: process.pid, startedAt: Date.now() }
   let log: ReturnType<typeof createWriteStream> | undefined
   if (path) {
     try {

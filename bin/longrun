@@ -488,10 +488,35 @@ function bodyOf(proc) {
 function isWrapper(proc) {
   return bodyOf(proc) !== void 0;
 }
+var CLAUDE_EVAL = /\beval '((?:[^']|'"'"')*)'(?=\s*(?:<\s*\/dev\/null\s*)?&&\s*pwd -P)/g;
+var ANY_EVAL = /(?<![\w'])eval '((?:[^']|'"'"')*)'/g;
+var CLAUDE_COMMAND_ENV = "__CLAUDE_CC_COMMAND_TEXT";
 var SESSION_ENV = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID" };
 var ORCA_SESSION = "ORCA_AGENT_SESSION_ID";
 var ORCA_PROVIDER = "ORCA_SHARED_TOOL_PROCESS_PROVIDER";
 var SESSION_KEYS = [ORCA_SESSION, ORCA_PROVIDER, SESSION_ENV.claude, SESSION_ENV.codex];
+function envOf(root, pid, names) {
+  const found = {};
+  try {
+    for (const entry of (0, import_node_fs5.readFileSync)((0, import_node_path5.join)(root, String(pid), "environ"), "utf8").split("\0")) {
+      const at = entry.indexOf("=");
+      if (names.includes(entry.slice(0, at))) found[entry.slice(0, at)] = entry.slice(at + 1);
+    }
+  } catch {
+  }
+  return found;
+}
+function evaluated(line) {
+  let evals = [...line.matchAll(CLAUDE_EVAL)];
+  if (evals.length === 0 && line.includes("/shell-snapshots/")) evals = [...line.matchAll(ANY_EVAL)];
+  return evals.at(-1)?.[1]?.replaceAll(`'"'"'`, "'") ?? line;
+}
+function commandOf(proc, root = "/proc") {
+  const body = bodyOf(proc);
+  if (!body) return cleanCommand([(0, import_node_path5.basename)(proc.args[0] ?? ""), ...proc.args.slice(1)].join(" "));
+  const handed = body.includes(CLAUDE_COMMAND_ENV) ? envOf(root, proc.pid, [CLAUDE_COMMAND_ENV])[CLAUDE_COMMAND_ENV] : void 0;
+  return cleanCommand(evaluated(handed ?? body));
+}
 function sessionOf(agent, root) {
   const kind = agentOf(agent) ?? "other";
   const name = agentName(agent) ?? "Agente";
@@ -859,7 +884,7 @@ var import_node_path9 = require("node:path");
 function currentShell(procs = readProcs(), from = process.ppid) {
   for (let shell = procs.get(from); shell; ) {
     const parent = procs.get(shell.ppid);
-    if (parent && agentOf(parent)) return isWrapper(shell) ? { pid: shell.pid, startedAt: shell.startedAt } : void 0;
+    if (parent && agentOf(parent)) return isWrapper(shell) ? shell : void 0;
     shell = parent;
   }
   return void 0;
@@ -980,7 +1005,9 @@ async function run(options) {
     }
   }
   const path = options.log && !nested ? openLog(options, title) : void 0;
-  const meta = { session: session ?? null, shell: path ? currentShell() : void 0, command: title, cwd, pid: process.pid, startedAt: Date.now() };
+  const shell = path ? currentShell() : void 0;
+  const call = shell && { shell: { pid: shell.pid, startedAt: shell.startedAt }, asked: commandOf(shell) };
+  const meta = { session: session ?? null, ...call, command: title, cwd, pid: process.pid, startedAt: Date.now() };
   let log;
   if (path) {
     try {

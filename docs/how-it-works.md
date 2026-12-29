@@ -82,8 +82,8 @@ its command, project, exit code, steps and output.
   the log is the job, either way round, and a process listed through another job is never kept
   as ended.
 - **`jobrun [-n name] -- command…`** (`bin/jobrun`, linked in `~/.local/bin`) runs a
-  command with its output in `~/orca/jobs/<name>-<stamp>.log` and `<log>.meta.json` (session, pid,
-  exit code). The exit code ends the job as passed/failed (130/143 as cancelled), and a live pid
+  command with its output in `~/orca/jobs/<name>-<stamp>.log` and `<log>.meta.json` (session, the
+  line the agent asked for, pid, exit code). The exit code ends the job as passed/failed (130/143 as cancelled), and a live pid
   keeps it running. A run folder may hold the same `meta.json`.
 - **A command redirected to a file** (`cmd > build.log`) is read from that file, found through
   `/proc/<pid>/fd/1`: its last line while it runs, and how it ended from its last lines.

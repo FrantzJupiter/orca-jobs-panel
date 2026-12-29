@@ -807,17 +807,20 @@ test('the commands of one agent call are one job, with a step for each', () => {
   const session = { id: 'claude:1', label: 'Claude · core', agent: 'claude' }
   const write = (name: string, command: string, startedAt: number, exitCode: number | undefined, shell: { pid: number; startedAt: number }) => {
     writeFileSync(join(dir, `${name}.log`), `${command} said this\n`)
-    writeFileSync(join(dir, `${name}.log.meta.json`), JSON.stringify({ session, shell, command, cwd: dir, pid: 999_999_999, startedAt, exitCode }))
+    writeFileSync(join(dir, `${name}.log.meta.json`), JSON.stringify({ session, shell, asked: 'tools/suite.sh', command, cwd: dir, pid: 999_999_999, startedAt, exitCode }))
   }
   const over = { pid: 999_999_998, startedAt: at }
   write('one', 'bun test a', at, 0, over)
   write('two', 'bun run lint', at + 1000, 1, over)
+  write('one-2', 'bun test c', at + 2000, 0, over)
   // The same pid at another time is another call.
   write('other', 'bun test b', at, 0, { pid: 999_999_998, startedAt: at - 3_600_000 })
   const jobs = listJobs([dir], { limit: 9 })
   assert.equal(jobs.length, 2)
   const call = jobs.find((job) => job.logs)
-  assert.deepEqual(call?.steps.map((step) => step.state).sort(), ['done', 'failed'])
+  assert.deepEqual(call?.steps.map((step) => step.state).sort(), ['done', 'done', 'failed'])
+  // Its agent is asked about the whole line; without a description, each name is said once.
+  assert.deepEqual([call?.asked, call?.title], ['tools/suite.sh', 'One + Two'])
   assert.equal(call?.status, 'failed')
   assert.equal(call?.exitCode, 1)
 

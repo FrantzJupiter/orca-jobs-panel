@@ -249,6 +249,8 @@ interface Meta {
   ceilingMb?: number
   /** The agent's shell it ran in: the commands of one call share it. */
   shell?: { pid: number; startedAt: number }
+  /** What the agent asked that shell to run, of which `command` may be a part. */
+  asked?: string
 }
 
 export const META = 'meta.json'
@@ -269,6 +271,7 @@ function applyMeta(job: Job, metaPath: string): Job {
   job.session = meta.session
   if (typeof meta.ceilingMb === 'number') job.ceilingMb = meta.ceilingMb
   if (typeof meta.shell?.pid === 'number' && typeof meta.shell.startedAt === 'number') job.shell = meta.shell
+  if (typeof meta.asked === 'string') job.asked = meta.asked
   job.command = meta.command
   job.cwd = meta.cwd
   if (meta.command) {
@@ -707,6 +710,7 @@ function joinCalls(jobs: Job[], now: number): Job[] {
       const logs = parts.map((job) => job.path)
       Object.assign(call, {
         logs,
+        title: [...new Set(parts.map((job) => job.title))].join(' + '),
         // What one command usually takes says nothing of the whole call.
         family: `call ${parts.map((job) => job.family).join(' + ')}`,
         commandFamily: undefined, phasesFrom: undefined, estimate: undefined, expectedMs: undefined, lowMs: undefined, highMs: undefined,
@@ -821,9 +825,9 @@ export function listJobs(dirs: string[], options: ListOptions): Job[] {
   const all = [...logged, ...processes.map(readOutput)]
   for (const job of all) job.tally ??= tallyOf(job)
   estimateAll(all, options.history ?? {}, now, options.locale)
+  for (const job of all) job.title = titleOf(job, options.names ?? [])
   const jobs = joinCalls(all, now)
   for (const job of jobs) {
-    job.title = titleOf(job, options.names ?? [])
     Object.assign(job, whatOf(job, options.names ?? []))
     job.key = runKey(job)
   }

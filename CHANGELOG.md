@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.7 - 2026-12-29
+
+- Several queued commands started by one script are one job named by what its agent said of the script, instead of
+  `Call e2e + e2e + e2e`. Without a description, each name is said once.
+
 ## 0.13.6 - 2026-12-29
 
 - Commands run by recent Claude Code versions have their own names again. They all read
