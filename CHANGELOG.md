@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.12.3 - 2026-12-29
 
 - Every running job has the thin bar. Without an estimate its fill is a quiet grey, and no longer stops at the
   start of each lap.
 - A server has no bar going round, since it is not expected to end.
 - A task's name reads as a heading: the coloured bar beside it is gone, its jobs are indented under it, and when a
   job started, its stop button and its arrow are inside its card.
+- Pressing a task's name lights up its jobs, and pressing it again puts them out. A running card's progress
+  lights up under the pointer as its name does.
 - The stop button keeps its red mark without a border around it.
 - The heavy commands of one agent call are one job with a step for each, instead of a job each.
 

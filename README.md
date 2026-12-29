@@ -30,7 +30,7 @@ Longrun requires Orca 1.4.274 or later. In **Settings → Plugins**, search the 
 **Longrun** by **frantzjupiter**, or install from GitHub (use `orca-ide` outside an Orca terminal on Linux):
 
 ```sh
-orca plugin install FrantzJupiter/orca-jobs-panel@v0.12.2
+orca plugin install FrantzJupiter/orca-jobs-panel@v0.12.3
 ```
 
 Review the requested access, then open **Jobs** in the right sidebar.
@@ -53,7 +53,8 @@ longrun hooks install      # `uninstall` takes it out; your other hooks stay
 ```
 
 Codex asks you to trust the new hook once, in `/hooks`. Claude Code judges the command as it will run, so a
-permission rule such as `Bash(npm test)` needs one for `Bash(jobrun:*)` beside it. To let agents plan with
+permission rule such as `Bash(npm test)` needs `Bash(jobrun -- npm test)` and `Bash(jobrun --wait * -- npm test)`
+beside it. Do not allow `Bash(jobrun:*)`: it allows any command written after `jobrun`. To let agents plan with
 it, add to your `AGENTS.md` or `CLAUDE.md`:
 
 > Before heavy or long work, or before starting subagents, run `longrun status` and follow its advice.
