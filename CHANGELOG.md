@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.2 - 2026-12-29
 
 - The bar of a job without an estimate is half as thick, and fills and empties at the same pace.
 
