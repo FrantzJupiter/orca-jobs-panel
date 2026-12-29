@@ -134,16 +134,20 @@ const usage: { lines: UsageLine[] } = { lines: [
   { id: 'gemini', name: 'Gemini', agent: 'other', windows: [{ kind: '5h', used: 0 }, { kind: 'week', used: 25, resetsAt: Date.now() + 60 * HOUR }] }
 ] }
 
+// The key is left out: a request's answer is JSON, which has no `undefined`.
+const { estimate: _, ...plain } = exe
+const withoutEstimate = { ...plain, title: 'Desktop app build' }
+
 export default defineCheck({
-  usage: { locale: 'pt-BR', theme: 'dark', requests: { 'jobs.locale': { ok: true }, 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW }, 'usage.get': usage } },
-  usageEnglish: { locale: 'en-US', theme: 'light', requests: { 'jobs.locale': { ok: true }, 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW }, 'usage.get': usage } },
+  usage: { locale: 'pt-BR', theme: 'dark', requests: { 'jobs.locale': { ok: true }, 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW }, 'usage.get': usage, 'jobs.pause': { ok: true } } },
+  usageEnglish: { locale: 'en-US', theme: 'light', requests: { 'jobs.locale': { ok: true }, 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW }, 'usage.get': usage, 'jobs.pause': { ok: true } } },
   lightEnglish: {
     locale: 'en-US',
     theme: 'light',
-    requests: {
+    requests: { 'usage.get': usage, 'jobs.pause': { ok: true },
       'jobs.locale': { ok: true },
       'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: [
-        { ...exe, title: 'Desktop app build', estimate: undefined },
+        withoutEstimate,
         ...conversation
       ], finishedCount: 18 },
       'jobs.tail': { text: '1 failed\n11 passed (48.2s)', file: 'x.output' }
@@ -153,7 +157,7 @@ export default defineCheck({
     locale: 'pt-BR',
     theme: 'dark',
     persisted: { plugin: { scope: 'conversation', conversation: claudeCore.sessionId } },
-    requests: {
+    requests: { 'usage.get': usage, 'jobs.pause': { ok: true },
       'jobs.locale': { ok: true },
       'jobs.history': {
         dirs: ['/logs'], readAt: NOW, jobs: conversation.slice(0, 3), page: 0, pages: 2, matches: 6,
@@ -168,27 +172,27 @@ export default defineCheck({
   darkPortuguese: {
     locale: 'pt-BR',
     theme: 'dark',
-    requests: {
+    requests: { 'usage.get': usage, 'jobs.pause': { ok: true },
       'jobs.locale': { ok: true },
       'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: [running], finishedCount: 5 }
     }
   },
-  cleanupFailed: { requests: { 'jobs.list': { jobs: [passed], dirs: ['/logs'], readAt: NOW, cleanupError: '/repo/scripts/logs-clean.sh: Permission denied' } } },
-  empty: { requests: { 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW } } },
-  jobs: { requests: { 'jobs.list': { dirs: ['/logs', '/jobs'], readAt: NOW, jobs: [exe, running, build, failed, passed] } } },
-  conversation: { requests: { 'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: conversation }, 'jobs.tail': { text: '1 failed\n11 passed (48.2s)', file: 'x.output' } } },
-  onlyLookups: { requests: { 'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: conversation.slice(-1) } } },
-  cancelled: { requests: { 'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: [cancelled, failed, passed, pulled] } } },
+  cleanupFailed: { requests: { 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.list': { jobs: [passed], dirs: ['/logs'], readAt: NOW, cleanupError: '/repo/scripts/logs-clean.sh: Permission denied' } } },
+  empty: { requests: { 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW } } },
+  jobs: { requests: { 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.list': { dirs: ['/logs', '/jobs'], readAt: NOW, jobs: [exe, running, build, failed, passed] } } },
+  conversation: { requests: { 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: conversation }, 'jobs.tail': { text: '1 failed\n11 passed (48.2s)', file: 'x.output' } } },
+  onlyLookups: { requests: { 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: conversation.slice(-1) } } },
+  cancelled: { requests: { 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: [cancelled, failed, passed, pulled] } } },
   completed: {
     persisted: { plugin: { tab: 'completed' } },
-    requests: { 'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: [running, failed, cancelled, passed, pulled] } }
+    requests: { 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: [running, failed, cancelled, passed, pulled] } }
   },
   emptyOutput: {
     persisted: { plugin: { open: passed.path, tab: 'completed' } },
-    requests: {
+    requests: { 'usage.get': usage, 'jobs.pause': { ok: true },
       'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: [passed] },
       'jobs.tail': { text: '', file: passed.name }
     }
   },
-  firstRun: { requests: { 'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: [first] } } }
+  firstRun: { requests: { 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.list': { dirs: ['/logs'], readAt: NOW, jobs: [first] } } }
 })

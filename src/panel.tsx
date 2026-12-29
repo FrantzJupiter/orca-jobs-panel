@@ -1005,7 +1005,7 @@ const WINDOWS = ['5h', 'week', 'month'] as const satisfies readonly UsageWindow[
 const RING_STEP = 2
 const NEAR_LIMIT = 80
 const FULL_LIMIT = 95
-const RING_PX = 26
+const RING_PX = 20
 /** How the width is split: a weekly reset also names its day. */
 const SHARES = { name: 24, '5h': 33, week: 43, month: 43 } as const
 
@@ -1021,12 +1021,15 @@ function UsageCell({ line, window }: { line: UsageLine; window: UsageWindow }) {
   const reset = resetsAt === undefined ? '' : resetTime(resetsAt, Date.now(), env.locale)
   const limit = `${line.name}, ${t(WINDOW[kind].long)}: ${used}%`
   return (
-    <Row gap="sm">
+    <Row gap="xs">
       <Box width={RING_PX} height={RING_PX} shrink={false}>
         <Image src={ringOf(used)} alt={reset ? t('{limit}, redefine {time}', { limit, time: reset }) : limit} size="full" />
       </Box>
       <Box minWidth={0}>
-        <Text size="sm" weight="medium" tone={used >= FULL_LIMIT ? 'danger' : used >= NEAR_LIMIT ? 'warning' : undefined}>{used}%</Text>
+        <Row gap="xs">
+          <Text size="xs" weight="medium" tone={used >= FULL_LIMIT ? 'danger' : used >= NEAR_LIMIT ? 'warning' : undefined}>{used}%</Text>
+          <Text size="xs" muted>{t(WINDOW[kind].short)}</Text>
+        </Row>
         {reset ? <Text size="xs" muted truncate>{reset}</Text> : null}
       </Box>
     </Row>
@@ -1039,11 +1042,7 @@ function UsageTable({ lines }: { lines: UsageLine[] }) {
   const whole = kinds.reduce<number>((sum, kind) => sum + SHARES[kind], SHARES.name)
   const share = (column: keyof typeof SHARES) => `${Math.floor((SHARES[column] / whole) * 100)}%` as const
   return (
-    <Box gap="sm">
-      <Box direction="row" gap="xs">
-        <Box width={share('name')} />
-        {kinds.map((kind) => <Box width={share(kind)} minWidth={0}><Text size="xs" muted>{t(WINDOW[kind].short)}</Text></Box>)}
-      </Box>
+    <Box gap="xs">
       {lines.map((line) => {
         const { icon: agentIcon } = AGENTS[line.agent]
         const icon = line.agent === 'codex' && env.theme.colorScheme === 'light' ? 'assets/codex-light.png' : agentIcon
