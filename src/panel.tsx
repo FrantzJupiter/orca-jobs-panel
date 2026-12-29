@@ -876,13 +876,10 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
   const tooltip = [title(job), job.session?.title, job.estimate?.basis, alert || job.lastLine].filter(Boolean).join(' · ')
   const since = <Text size="xs" muted>{job.queued ? `${t('Na fila')} ` : waiting ? `${t('Em espera')} · ` : `${t('Iniciou')} `}<RelativeTime at={job.queued?.since ?? job.startedAt} /></Text>
   return (
-    <JobFrame tones={jobTones(job, now)} active>
-      <Row gap="xs">
-        <Box grow minWidth={0}>
-          <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-            <JobIdentity job={job} mark={waiting || job.queued ? '◷' : '▶'} tone={tone} expanded={isOpen} since={since} />
-          </Pressable>
-        </Box>
+    <Box gap="none">
+      {/* Outside the card, like the counts and buttons above a task's name. */}
+      <Box direction="row" justify="between" align="center" gap="xs" paddingX="sm">
+        {since}
         <Box direction="row" gap="none" shrink={false}>
           {job.pid !== undefined && (!compact || isOpen) ? (
             // Not an IconButton: Orca draws a border on every button with the danger tone.
@@ -892,24 +889,29 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
           ) : null}
           <IconButton icon={isOpen ? 'collapse' : 'expand'} label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: title(job) })} tooltip={tooltip} size="xs" onPress={() => toggle(job.path, !isOpen)} />
         </Box>
-      </Row>
-      {/* A second target, so the progress lights up under the pointer too: the buttons above cannot be inside one. */}
-      <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-        {job.queued ? (
-          <Text size="xs" muted truncate={!isOpen}>
-            {job.queued.behind ? t('Atrás de: {job}', { job: job.queued.behind }) : t('Esperando memória livre')}
-            {job.queued.leftMs ? ` · ${t('falta {time}', { time: about(job.queued.leftMs) })}` : ''}
-          </Text>
-        ) : <RunningProgress job={job} now={now} />}
-        {failing ? <Text size="xs" tone="warning" weight="medium">{t('Já teve falha, mas continua rodando')}</Text> : null}
-        {counted ? <Text size="xs" muted truncate={!isOpen}>{counted}</Text> : null}
-        {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
-      </Pressable>
-      <Box paddingX="sm" gap="xs">
-        <StopControl job={job} />
       </Box>
-      {isOpen ? <Details job={job} now={now} /> : <Box height={2} shrink={false} />}
-    </JobFrame>
+      <JobFrame tones={jobTones(job, now)} active>
+        <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
+          <JobIdentity job={job} mark={waiting || job.queued ? '◷' : '▶'} tone={tone} expanded={isOpen} />
+        </Pressable>
+        {/* A second target, so the progress lights up under the pointer too: the buttons above cannot be inside one. */}
+        <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
+          {job.queued ? (
+            <Text size="xs" muted truncate={!isOpen}>
+              {job.queued.behind ? t('Atrás de: {job}', { job: job.queued.behind }) : t('Esperando memória livre')}
+              {job.queued.leftMs ? ` · ${t('falta {time}', { time: about(job.queued.leftMs) })}` : ''}
+            </Text>
+          ) : <RunningProgress job={job} now={now} />}
+          {failing ? <Text size="xs" tone="warning" weight="medium">{t('Já teve falha, mas continua rodando')}</Text> : null}
+          {counted ? <Text size="xs" muted truncate={!isOpen}>{counted}</Text> : null}
+          {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
+        </Pressable>
+        <Box paddingX="sm" gap="xs">
+          <StopControl job={job} />
+        </Box>
+        {isOpen ? <Details job={job} now={now} /> : <Box height={2} shrink={false} />}
+      </JobFrame>
+    </Box>
   )
 }
 

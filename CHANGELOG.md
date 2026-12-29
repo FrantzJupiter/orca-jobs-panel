@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.1 - 2026-12-29
+
+- On a running job, when it started and the stop and details buttons share a line above the card, so the
+  title has the whole width.
+
 ## 0.13.0 - 2026-12-29
 
 - **A memory ceiling for each queued command**, off by default and turned on with `longrun cap on` (Linux with
