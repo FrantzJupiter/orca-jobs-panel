@@ -225,7 +225,7 @@ export async function run(options: RunOptions): Promise<number> {
     const written = log
     await new Promise((resolve) => written.end(resolve))
     try {
-      writeJson(`${path}.meta.json`, { ...meta, ...(peak ? { peakMb: peak } : {}), ...(hit ? { ceilingMb: cap?.mb } : {}), exitCode: code })
+      writeJson(`${path}.meta.json`, { ...meta, ...(peak ? { peakMb: peak } : {}), ...(hit ? { ceilingMb: cap?.mb } : {}), exitCode: code, endedAt: Date.now() })
     } catch {
       // The log's last lines still say how it ended.
     }

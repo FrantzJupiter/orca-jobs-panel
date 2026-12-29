@@ -464,15 +464,16 @@ function fakeProc() {
   return { root, proc }
 }
 
-/** Claude's shell line for a command: setup evals, then the command fed /dev/null. */
+/** Claude's shell line for a command: setup evals, then the command fed /dev/null, quoted unless it is one plain word. */
 function claudeShell(command: string): string[] {
-  const quoted = command.replaceAll("'", `'"'"'`)
-  return ['/bin/bash', '-c', `source /home/me/.claude/shell-snapshots/s.sh 2>/dev/null || true && { 'eval' 'case x in *) ;; esac' 2>/dev/null || :; } && eval '${quoted}' < /dev/null && pwd -P >| /tmp/claude-ab-cwd`]
+  const word = /^[\w./-]+$/.test(command) ? command : `'${command.replaceAll("'", `'"'"'`)}'`
+  return ['/bin/bash', '-c', `source /home/me/.claude/shell-snapshots/s.sh 2>/dev/null || true && { 'eval' 'case x in *) ;; esac' 2>/dev/null || :; } && eval ${word} < /dev/null && pwd -P >| /tmp/claude-ab-cwd`]
 }
 
 test('the command an agent ran is read from its shell line, without the setup in front', () => {
   const proc = (args: string[]) => ({ pid: 1, ppid: 0, startedAt: 0, args })
   assert.equal(commandOf(proc(claudeShell(`cd "/repo x" && source tools/env.sh && CARGO_BUILD_JOBS=3 jobrun -n b -- echo 'hi'`))), "jobrun -n b -- echo 'hi'")
+  assert.equal(commandOf(proc(claudeShell('tools/suite.sh'))), 'tools/suite.sh')
   assert.equal(commandOf(proc(['bash', '-lc', 'cd /repo && bun test ./a.test.ts'])), 'bun test ./a.test.ts')
   assert.equal(commandOf(proc(['bash', '-lc', 'cd /repo; timeout 240 nice -n 19 bun test'])), 'bun test')
   assert.equal(commandOf(proc(['bash', '-lc', 'cd "/repo x" || exit 1; source env.sh >/dev/null 2>&1; bun test'])), 'bun test')
@@ -823,6 +824,14 @@ test('the commands of one agent call are one job, with a step for each', () => {
   assert.deepEqual([call?.asked, call?.title], ['tools/suite.sh', 'One + Two'])
   assert.equal(call?.status, 'failed')
   assert.equal(call?.exitCode, 1)
+
+  // One that printed nothing took until it ended, not until its log was made.
+  const silent = mkdtempSync(join(tmpdir(), 'jobs-call-'))
+  writeFileSync(join(silent, 'one.log'), '')
+  const [quiet] = listJobs([silent], { limit: 9 })
+  writeFileSync(join(silent, 'one.log.meta.json'), JSON.stringify({ command: 'tools/suite.sh', pid: 999_999_999, exitCode: 0, endedAt: (quiet?.startedAt ?? 0) + 5 * MIN }))
+  const [took] = listJobs([silent], { limit: 9 })
+  assert.equal(Math.round(((took?.modifiedAt ?? 0) - (took?.startedAt ?? 0)) / MIN), 5)
 
   // Between two commands the shell still runs, and so does the job.
   const alone = mkdtempSync(join(tmpdir(), 'jobs-call-'))

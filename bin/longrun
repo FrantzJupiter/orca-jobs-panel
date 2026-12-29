@@ -488,8 +488,8 @@ function bodyOf(proc) {
 function isWrapper(proc) {
   return bodyOf(proc) !== void 0;
 }
-var CLAUDE_EVAL = /\beval '((?:[^']|'"'"')*)'(?=\s*(?:<\s*\/dev\/null\s*)?&&\s*pwd -P)/g;
-var ANY_EVAL = /(?<![\w'])eval '((?:[^']|'"'"')*)'/g;
+var CLAUDE_EVAL = /\beval ('(?:[^']|'"'"')*'|[^\s'"]+)(?=\s*(?:<\s*\/dev\/null\s*)?&&\s*pwd -P)/g;
+var ANY_EVAL = /(?<![\w'])eval ('(?:[^']|'"'"')*'|[^\s'"]+)/g;
 var CLAUDE_COMMAND_ENV = "__CLAUDE_CC_COMMAND_TEXT";
 var SESSION_ENV = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID" };
 var ORCA_SESSION = "ORCA_AGENT_SESSION_ID";
@@ -509,7 +509,9 @@ function envOf(root, pid, names) {
 function evaluated(line) {
   let evals = [...line.matchAll(CLAUDE_EVAL)];
   if (evals.length === 0 && line.includes("/shell-snapshots/")) evals = [...line.matchAll(ANY_EVAL)];
-  return evals.at(-1)?.[1]?.replaceAll(`'"'"'`, "'") ?? line;
+  const word = evals.at(-1)?.[1];
+  if (!word) return line;
+  return word.startsWith("'") ? word.slice(1, -1).replaceAll(`'"'"'`, "'") : word.replace(/\\(.)/g, "$1");
 }
 function commandOf(proc, root = "/proc") {
   const body = bodyOf(proc);
@@ -1085,7 +1087,7 @@ async function run(options) {
     const written = log;
     await new Promise((resolve2) => written.end(resolve2));
     try {
-      writeJson(`${path}.meta.json`, { ...meta, ...peak ? { peakMb: peak } : {}, ...hit ? { ceilingMb: cap?.mb } : {}, exitCode: code });
+      writeJson(`${path}.meta.json`, { ...meta, ...peak ? { peakMb: peak } : {}, ...hit ? { ceilingMb: cap?.mb } : {}, exitCode: code, endedAt: Date.now() });
     } catch {
     }
   }

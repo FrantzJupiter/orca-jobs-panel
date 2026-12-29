@@ -245,6 +245,7 @@ interface Meta {
   pid?: number
   startedAt?: number
   exitCode?: number
+  endedAt?: number
   /** The memory ceiling that ended it, in MB. */
   ceilingMb?: number
   /** The agent's shell it ran in: the commands of one call share it. */
@@ -281,6 +282,8 @@ function applyMeta(job: Job, metaPath: string): Job {
   job.pid = meta.pid
   if (typeof meta.exitCode === 'number') {
     job.exitCode = meta.exitCode
+    // A command that says nothing last wrote to its log when it began.
+    if (typeof meta.endedAt === 'number') job.modifiedAt = Math.max(job.modifiedAt, meta.endedAt)
     // SIGINT and SIGTERM end a shell with 130 and 143: stopped on purpose, not failed.
     job.status = meta.exitCode === 0 ? 'passed' : meta.exitCode === 130 || meta.exitCode === 143 ? 'cancelled' : 'failed'
   } else if (typeof meta.pid === 'number') {

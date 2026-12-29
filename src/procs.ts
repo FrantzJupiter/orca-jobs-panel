@@ -159,10 +159,10 @@ export function describe(proc: Proc): string {
 }
 
 /** Claude runs each command as `bash -c '… eval '<command>' < /dev/null && pwd -P >| …'` (with no
- *  `< /dev/null` when the command reads a heredoc); earlier `eval`s in that line set the shell up,
+ *  quotes around a single plain word, and no `< /dev/null` when the command reads a heredoc); earlier `eval`s in that line set the shell up,
  *  so the command is the one followed by `pwd -P`. */
-const CLAUDE_EVAL = /\beval '((?:[^']|'"'"')*)'(?=\s*(?:<\s*\/dev\/null\s*)?&&\s*pwd -P)/g
-const ANY_EVAL = /(?<![\w'])eval '((?:[^']|'"'"')*)'/g
+const CLAUDE_EVAL = /\beval ('(?:[^']|'"'"')*'|[^\s'"]+)(?=\s*(?:<\s*\/dev\/null\s*)?&&\s*pwd -P)/g
+const ANY_EVAL = /(?<![\w'])eval ('(?:[^']|'"'"')*'|[^\s'"]+)/g
 /** Newer versions hand that line over in a variable, and the shell only evaluates it. */
 const CLAUDE_COMMAND_ENV = '__CLAUDE_CC_COMMAND_TEXT'
 /** The agent's conversation, as it tells the commands it runs. */
@@ -193,7 +193,9 @@ function evaluated(line: string): string {
   let evals = [...line.matchAll(CLAUDE_EVAL)]
   // A line that ends another way (a command that leaves something in the background).
   if (evals.length === 0 && line.includes('/shell-snapshots/')) evals = [...line.matchAll(ANY_EVAL)]
-  return evals.at(-1)?.[1]?.replaceAll(`'"'"'`, "'") ?? line
+  const word = evals.at(-1)?.[1]
+  if (!word) return line
+  return word.startsWith("'") ? word.slice(1, -1).replaceAll(`'"'"'`, "'") : word.replace(/\\(.)/g, '$1')
 }
 
 /** What an agent asked its shell to run, without the wrapper around it or the setup in front. */

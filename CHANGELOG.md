@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.8 - 2026-12-29
+
+- A script Claude runs by its path alone (`tools/suite.sh`) has its name and description too.
+- A command that prints nothing shows how long it took instead of `0 s`, so its next run has an estimate.
+
 ## 0.13.7 - 2026-12-29
 
 - Several queued commands started by one script are one job named by what its agent said of the script, instead of
