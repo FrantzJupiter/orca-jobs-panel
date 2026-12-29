@@ -62,7 +62,7 @@ export function orcaCommand(platform: string = process.platform, exists: (path: 
   return installed && exists(installed) ? installed : 'orca'
 }
 
-function readJson(command: string, args: string[]): Promise<unknown> {
+export function readUsageJson(command: string, args: string[]): Promise<unknown> {
   return new Promise((resolve, reject) => {
     execFile(command, args, { timeout: TIMEOUT_MS, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
       if (error) return reject(error)
@@ -76,7 +76,7 @@ function readJson(command: string, args: string[]): Promise<unknown> {
 }
 
 /** Every plan that could be read; one that could not is left out. */
-export async function readUsage(read: typeof readJson = readJson): Promise<UsageLine[]> {
+export async function readUsage(read: typeof readUsageJson = readUsageJson): Promise<UsageLine[]> {
   const orca = await read(orcaCommand(), ['account', 'list', '--json']).then(orcaUsage, () => [])
   if (orca.some((line) => line.id === 'antigravity')) return orca
   const antigravity = await read('agy', ['-p', '/usage', '--output-format', 'json', '--print-timeout', '20s']).then(antigravityUsage, () => [])

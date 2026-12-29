@@ -1,0 +1,1017 @@
+#!/usr/bin/env node
+"use strict";
+
+// src/cli/main.ts
+var import_node_fs9 = require("node:fs");
+var import_node_path11 = require("node:path");
+
+// src/cli/hook.ts
+var import_node_os3 = require("node:os");
+
+// src/cli/memory.ts
+var import_node_fs = require("node:fs");
+var import_node_path = require("node:path");
+var FLOOR_MB = 3072;
+var FLOOR_SHARE = 0.15;
+var MIN_FLOOR_MB = 1024;
+var LOW_SWAP_EXTRA_MB = 2048;
+function read(path) {
+  try {
+    return (0, import_node_fs.readFileSync)(path, "utf8");
+  } catch {
+    return "";
+  }
+}
+var kb = (text, name) => Number(new RegExp(`^${name}:\\s+(\\d+)`, "m").exec(text)?.[1] ?? NaN);
+var mb = (value) => Math.round((Number.isFinite(value) ? value : 0) / 1024);
+function readMemory(root = "/proc") {
+  const info = read((0, import_node_path.join)(root, "meminfo"));
+  const available = kb(info, "MemAvailable");
+  if (!Number.isFinite(available)) return void 0;
+  const totalMb = mb(kb(info, "MemTotal"));
+  const swapTotalMb = mb(kb(info, "SwapTotal"));
+  const swapFreeMb = mb(kb(info, "SwapFree"));
+  const asked = Number(process.env.LONGRUN_FLOOR_MB || NaN);
+  const base = Number.isFinite(asked) ? asked : Math.min(FLOOR_MB, Math.max(MIN_FLOOR_MB, Math.round(totalMb * FLOOR_SHARE)));
+  const lowSwap = swapTotalMb > 0 && swapFreeMb * 4 < swapTotalMb;
+  return {
+    totalMb,
+    availableMb: mb(available),
+    swapTotalMb,
+    swapFreeMb,
+    floorMb: base + (lowSwap ? LOW_SWAP_EXTRA_MB : 0),
+    pressure: Number(/^some avg10=([\d.]+)/m.exec(read((0, import_node_path.join)(root, "pressure", "memory")))?.[1] ?? 0)
+  };
+}
+function birthOf(pid, root = "/proc") {
+  const stat = read((0, import_node_path.join)(root, String(pid), "stat"));
+  return stat ? stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] : void 0;
+}
+function treeMb(pid, root = "/proc") {
+  const children = /* @__PURE__ */ new Map();
+  let names;
+  try {
+    names = (0, import_node_fs.readdirSync)(root);
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue;
+    const stat = read((0, import_node_path.join)(root, name, "stat"));
+    if (!stat) continue;
+    const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    children.set(parent, [...children.get(parent) ?? [], Number(name)]);
+  }
+  let total = 0;
+  const pending = [pid];
+  for (let next = pending.pop(); next !== void 0; next = pending.pop()) {
+    const status = read((0, import_node_path.join)(root, String(next), "status"));
+    for (const field of ["RssAnon", "VmSwap"]) total += kb(status, field) || 0;
+    pending.push(...children.get(next) ?? []);
+  }
+  return mb(total);
+}
+
+// src/cli/peaks.ts
+var import_node_fs4 = require("node:fs");
+var import_node_path4 = require("node:path");
+
+// src/command.ts
+var MAX = 240;
+var HEREDOC = /<<-?\s*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2(?=\s*(?:\n|$))/g;
+var SETUP = /^(?:(?:cd|source|\.|export|set|mkdir)\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)(?:\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+))*\s*(?:&&|;)\s*|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|()]*)\s*(?:;|&&)?\s+|timeout\s+\d+[smh]?\s+|nice\s+-n\s+-?\d+\s+|#[^\n;]*;\s*)/;
+function cleanCommand(text) {
+  let command = text.replace(HEREDOC, "<<$2$3").replace(/\\\n/g, " ").replace(/([|&;{(]|\b(?:do|then|else))?[ \t]*\n\s*/g, (_, before) => before ? `${before} ` : "; ").replace(/\s+/g, " ").trim().replace(/;$/, "");
+  for (let next = command.replace(SETUP, ""); next && next !== command; next = command.replace(SETUP, "")) command = next.trim();
+  return command.slice(0, MAX);
+}
+function skeleton(command) {
+  return command.replace(/'([^']*)'|"([^"]*)"/g, (_, single, double) => {
+    const inner = single ?? double ?? "";
+    return /\s/.test(inner) ? "" : inner;
+  });
+}
+var RULES = [
+  // A wait comes first: what it waits for is another job.
+  ["wait", /^(?:sleep\s+\d|until\b|while\b|wait\b|tail\s+-[fF]\b)/],
+  ["wait", /^for\b.*\bsleep\s+\d/],
+  ["install", /\b(?:bun|npm|pnpm|yarn)\s+(?:install|i|add|ci)\b|\bcargo fetch\b/],
+  ["test", /\bplaywright test\b|\bvitest\b|\bjest\b|\b(?:bun|npm|pnpm|yarn|cargo|go)\s+(?:run\s+)?test\b|\btest:\w|\bpytest\b|\.(?:spec|test)\.[jt]sx?\b/],
+  ["check", /\bci-local\b|\bfront-check\b|\b(?:ox|es)lint\b|\b(?:vue-)?tsc\b|\brun\s+(?:lint|check|typecheck|format)\b/],
+  ["build", /\b(?:tauri|cargo|vite|docker|docker compose)\s+build\b|\brun\s+build\b|\bbuild-desktop\b|\brebuild\b/],
+  ["server", /\b(?:run\s+dev|compose\s+up|vite\s+(?:--port|preview))\b|\bserve\b|\bdev:\w/],
+  ["browser", /\bplaywright\b|\bchromium\b|\b(?:screen)?shots?\b|\bshoot\b/],
+  ["git", /^(?:git|gh)\b/],
+  ["lookup", /^(?:grep|rg|find|ls|cat|head|tail|sed\s+-n|wc|jq|which|curl|awk|ps|pgrep|df|du|stat|docker\s+(?:ps|logs|inspect))\b/]
+];
+function workOf(command) {
+  const words = skeleton(command).trim();
+  return RULES.find(([, match]) => match.test(words))?.[0] ?? "command";
+}
+
+// src/procs.ts
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = require("node:path");
+var CLK_TCK = 100;
+var AGENTS = { claude: "claude", codex: "codex" };
+function bootTime(root) {
+  try {
+    const line = (0, import_node_fs2.readFileSync)((0, import_node_path2.join)(root, "stat"), "utf8").split("\n").find((l) => l.startsWith("btime "));
+    return Number(line?.split(" ")[1] ?? 0) * 1e3;
+  } catch {
+    return 0;
+  }
+}
+function procStats(root, pid, boot) {
+  const stat = (0, import_node_fs2.readFileSync)((0, import_node_path2.join)(root, String(pid), "stat"), "utf8");
+  const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  return { pid, ppid: Number(rest[1]), startedAt: boot + Number(rest[19]) / CLK_TCK * 1e3 };
+}
+function readProcs(root = "/proc") {
+  const boot = bootTime(root);
+  const procs = /* @__PURE__ */ new Map();
+  let names;
+  try {
+    names = (0, import_node_fs2.readdirSync)(root);
+  } catch {
+    return procs;
+  }
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const pid = Number(name);
+      const args = (0, import_node_fs2.readFileSync)((0, import_node_path2.join)(root, name, "cmdline"), "utf8").split("\0").filter(Boolean);
+      if (args.length > 0) procs.set(pid, { ...procStats(root, pid, boot), args });
+    } catch {
+    }
+  }
+  return procs;
+}
+function cwdOf(root, pid) {
+  try {
+    return (0, import_node_fs2.readlinkSync)((0, import_node_path2.join)(root, String(pid), "cwd"));
+  } catch {
+    return "";
+  }
+}
+function agentOf(proc) {
+  for (const arg of proc.args.slice(0, 2)) {
+    const agent = AGENTS[(0, import_node_path2.basename)(arg)];
+    if (agent) return agent;
+  }
+  return void 0;
+}
+var SESSION_ENV = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID" };
+var ORCA_SESSION = "ORCA_AGENT_SESSION_ID";
+var ORCA_PROVIDER = "ORCA_SHARED_TOOL_PROCESS_PROVIDER";
+var SESSION_KEYS = [ORCA_SESSION, ORCA_PROVIDER, SESSION_ENV.claude, SESSION_ENV.codex];
+function sessionOf(agent, root) {
+  const kind = agentOf(agent) ?? "other";
+  const name = kind === "claude" ? "Claude" : kind === "codex" ? "Codex" : "Agente";
+  const where = (0, import_node_path2.basename)(cwdOf(root, agent.pid));
+  return { id: `${kind}:${agent.pid}`, label: where ? `${name} · ${where}` : name, agent: kind };
+}
+function commandFamily(command) {
+  return command.replace(/\s+--?\S+/g, "").replace(/\d+/g, "").trim();
+}
+
+// src/cli/paths.ts
+var import_node_fs3 = require("node:fs");
+var import_node_os = require("node:os");
+var import_node_path3 = require("node:path");
+var env = process.env;
+function queueDir() {
+  if (env.LONGRUN_QUEUE_DIR) return env.LONGRUN_QUEUE_DIR;
+  return env.XDG_RUNTIME_DIR ? (0, import_node_path3.join)(env.XDG_RUNTIME_DIR, "longrun") : (0, import_node_path3.join)((0, import_node_os.tmpdir)(), `longrun-${(0, import_node_os.userInfo)().uid}`);
+}
+function stateDir() {
+  return env.LONGRUN_STATE_DIR || (0, import_node_path3.join)(env.XDG_STATE_HOME || (0, import_node_path3.join)((0, import_node_os.homedir)(), ".local", "state"), "longrun");
+}
+function jobsDir() {
+  return env.JOBRUN_DIR || (0, import_node_path3.join)((0, import_node_os.homedir)(), "orca", "jobs");
+}
+function readJson(path) {
+  try {
+    return JSON.parse((0, import_node_fs3.readFileSync)(path, "utf8"));
+  } catch {
+    return void 0;
+  }
+}
+function writeJson(path, value) {
+  (0, import_node_fs3.mkdirSync)((0, import_node_path3.join)(path, ".."), { recursive: true, mode: 448 });
+  const draft = `${path}.${process.pid}.tmp`;
+  (0, import_node_fs3.writeFileSync)(draft, `${JSON.stringify(value, null, 2)}
+`);
+  (0, import_node_fs3.renameSync)(draft, path);
+}
+
+// src/cli/peaks.ts
+var LIGHT_MB = 700;
+var KEPT = 5;
+var MARGIN = 1.1;
+var FRESH_MS = 30 * 24 * 60 * 6e4;
+var FAMILIES_KEPT = 400;
+var PREFIX = /^(?:(?:\S*\/)?heavy\.sh\s+|env(?:\s+\w+=\S*)+\s+|\w+=\S*\s+|timeout\s+(?:-\S+\s+)*\d+[smhd]?\s+|nice(?:\s+-n\s*-?\d+|\s+-\d+)?\s+|nohup\s+|time\s+|command\s+)/;
+var REDIRECT = /\s*(?:\d*|&)(?:>>?|<)(?:&\d|\s*[^\s;&|]+)/g;
+function bare(command) {
+  let text = cleanCommand(command).replace(REDIRECT, "").trim();
+  for (let next = text.replace(PREFIX, ""); next !== text; next = text.replace(PREFIX, "")) text = next;
+  return text;
+}
+function repositoryOf(cwd) {
+  for (let dir = (0, import_node_path4.resolve)(cwd); ; dir = (0, import_node_path4.dirname)(dir)) {
+    const git = (0, import_node_path4.join)(dir, ".git");
+    try {
+      if ((0, import_node_fs4.statSync)(git).isDirectory()) return dir;
+      return /^gitdir: (.+)\/\.git\/worktrees\//.exec((0, import_node_fs4.readFileSync)(git, "utf8"))?.[1] ?? dir;
+    } catch {
+      if ((0, import_node_path4.dirname)(dir) === dir) return (0, import_node_path4.resolve)(cwd);
+    }
+  }
+}
+function keyOf(command, cwd) {
+  return `${repositoryOf(cwd)} | ${commandFamily(bare(command).replace(/['"]/g, ""))}`;
+}
+var file = () => (0, import_node_path4.join)(stateDir(), "peaks.json");
+function readAll() {
+  const all = readJson(file());
+  return typeof all === "object" && all !== null && !Array.isArray(all) ? all : {};
+}
+function knownOf(runs, now = Date.now()) {
+  const fresh = (Array.isArray(runs) ? runs : []).filter((run2) => now - run2.at < FRESH_MS);
+  if (fresh.length === 0) return void 0;
+  const times = fresh.map((run2) => run2.ms).sort((a, b) => a - b);
+  return { needMb: Math.round(Math.max(...fresh.map((run2) => run2.mb)) * MARGIN), ms: times[Math.floor(times.length / 2)] ?? 0 };
+}
+function known(command, cwd) {
+  return knownOf(readAll()[keyOf(command, cwd)]);
+}
+function withRun(runs, run2, passed) {
+  if (!passed && !(runs?.length && run2.mb > Math.max(...runs.map(({ mb: mb2 }) => mb2)))) return runs;
+  return [run2, ...runs ?? []].slice(0, KEPT);
+}
+function remember(command, cwd, run2, passed) {
+  const all = readAll();
+  const key = keyOf(command, cwd);
+  const runs = withRun(all[key], run2, passed);
+  if (!runs || runs === all[key]) return;
+  const latest = Object.entries({ ...all, [key]: runs }).sort(([, a], [, b]) => (b[0]?.at ?? 0) - (a[0]?.at ?? 0));
+  writeJson(file(), Object.fromEntries(latest.slice(0, FAMILIES_KEPT)));
+}
+var RUNNERS = /^(?:(?:\S*\/)?(?:bunx?|npm|npx|pnpm|yarn|node|deno|cargo|go|make|just|gradlew?|mvn|pytest|vitest|jest|playwright|(?:vue-)?tsc|eslint|oxlint|vite|tauri|docker)\b|python3?\s+-m\s+pytest\b|(?:(?:ba|z)?sh\s+)?\S*\/?[\w.-]+\.sh\b)/;
+var NOT_A_RUN = /\s--?(?:watch|ui|help|version)\b/;
+var FLAGS = /\s--?[A-Za-z][\w-]*(?:=\S+)?/g;
+function mayBeHeavy(command) {
+  const text = bare(command);
+  return RUNNERS.test(text) && !NOT_A_RUN.test(text) && ["test", "build", "check"].includes(workOf(skeleton(text).replace(FLAGS, "")));
+}
+function planFor(command, cwd) {
+  const past = known(command, cwd);
+  if (past) return { queue: past.needMb >= LIGHT_MB, ...past };
+  return { queue: mayBeHeavy(command), needMb: null };
+}
+
+// src/cli/queue.ts
+var import_node_fs5 = require("node:fs");
+var import_node_os2 = require("node:os");
+var import_node_path5 = require("node:path");
+var UNKNOWN_MB = 2048;
+var CORES_PER_JOB = 4;
+var PRESSURE_LIMIT = 10;
+var LOCK_STALE_MS = 1e4;
+var LOCK_WAIT_MS = 5e3;
+function growthMb(running) {
+  return running.reduce((sum, ticket) => sum + Math.max(0, (ticket.needMb ?? 0) - ticket.currentMb), 0);
+}
+function decide(own, others, memory, cores) {
+  const running = others.filter((ticket) => ticket.state === "running");
+  const needMb = own.needMb ?? UNKNOWN_MB;
+  const usableMb = memory && Math.max(0, memory.availableMb - memory.floorMb - growthMb(running));
+  const wait = (reason) => ({ go: false, reason, needMb, ...usableMb === void 0 ? {} : { usableMb } });
+  if (others.some((ticket) => ticket.state === "waiting" && ticket.order < own.order && !ticket.stuck)) return wait("ahead");
+  if (running.length > 0 && (own.alone || !memory || running.some((ticket) => ticket.alone))) return wait("alone");
+  if (running.length >= Math.max(1, Math.floor(cores / CORES_PER_JOB))) return wait("cpu");
+  if (usableMb !== void 0 && needMb > usableMb) return wait("memory");
+  if (running.length > 0 && memory && memory.pressure > PRESSURE_LIMIT) return wait("pressure");
+  return { go: true };
+}
+var sleep = (ms) => new Promise((resolve2) => setTimeout(resolve2, ms));
+function alive(ticket) {
+  if (ticket.birth) return birthOf(ticket.pid) === ticket.birth;
+  try {
+    process.kill(ticket.pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function isTicket(value) {
+  return typeof value === "object" && value !== null && "pid" in value && typeof value.pid === "number" && "order" in value && "state" in value;
+}
+var fileOf = (dir, pid) => (0, import_node_path5.join)(dir, `${pid}.json`);
+function readTickets(dir = queueDir()) {
+  let names;
+  try {
+    names = (0, import_node_fs5.readdirSync)(dir);
+  } catch {
+    return [];
+  }
+  const tickets = [];
+  for (const name of names) {
+    if (!/^\d+\.json$/.test(name)) continue;
+    const ticket = readJson((0, import_node_path5.join)(dir, name));
+    if (!isTicket(ticket)) continue;
+    if (alive(ticket)) tickets.push(ticket);
+    else (0, import_node_fs5.rmSync)((0, import_node_path5.join)(dir, name), { force: true });
+  }
+  return tickets.sort((a, b) => a.order - b.order || a.pid - b.pid);
+}
+async function locked(dir, action) {
+  const lock = (0, import_node_path5.join)(dir, "lock");
+  for (const deadline = Date.now() + LOCK_WAIT_MS; ; ) {
+    try {
+      (0, import_node_fs5.mkdirSync)(lock);
+      break;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      try {
+        if (Date.now() - (0, import_node_fs5.statSync)(lock).mtimeMs > LOCK_STALE_MS) {
+          const old = `${lock}.${process.pid}`;
+          (0, import_node_fs5.renameSync)(lock, old);
+          (0, import_node_fs5.rmSync)(old, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() > deadline) throw new Error("the queue is locked");
+      await sleep(20);
+    }
+  }
+  try {
+    return action();
+  } finally {
+    (0, import_node_fs5.rmSync)(lock, { recursive: true, force: true });
+  }
+}
+var Place = class {
+  dir;
+  ticket;
+  constructor(ticket, dir = queueDir()) {
+    this.dir = dir;
+    this.ticket = { ...ticket, pid: process.pid, birth: birthOf(process.pid), order: Date.now(), state: "waiting", currentMb: 0 };
+    (0, import_node_fs5.mkdirSync)(dir, { recursive: true, mode: 448 });
+    this.save();
+  }
+  save() {
+    writeJson(fileOf(this.dir, this.ticket.pid), this.ticket);
+  }
+  /** Starts the command when it may, and says why not otherwise. */
+  tryStart() {
+    return locked(this.dir, () => {
+      const others = readTickets(this.dir).filter((ticket) => ticket.pid !== this.ticket.pid);
+      const decision = decide(this.ticket, others, readMemory(), (0, import_node_os2.cpus)().length);
+      const stuck = !decision.go && decision.reason === "memory" && !others.some((ticket) => ticket.state === "running");
+      if (decision.go) Object.assign(this.ticket, { state: "running", runningSince: Date.now(), stuck: false });
+      if (decision.go || stuck !== Boolean(this.ticket.stuck)) {
+        this.ticket.stuck = stuck;
+        this.save();
+      }
+      return { decision, others };
+    });
+  }
+  measured(currentMb) {
+    this.ticket.currentMb = currentMb;
+    this.save();
+  }
+  leave() {
+    (0, import_node_fs5.rmSync)(fileOf(this.dir, this.ticket.pid), { force: true });
+  }
+};
+
+// src/cli/rewrite.ts
+var KEYWORDS = /^(?:then|do|else|elif|if|while|until|time|!|\{)(?=\s)\s*/;
+var UNKNOWN = /^(?:case|function|select|coproc)\b/;
+var ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
+var STAYS_FIRST = /^(?:nohup|setsid|exec|command)\s+/;
+var QUEUED = /(?:^|[\s/;&|('"])(?:jobrun|longrun|heavy\.sh)(?=["'\s]|$)/;
+function skip(text, at) {
+  const char = text[at];
+  if (char === "'") return text.indexOf("'", at + 1) + 1 || -1;
+  if (char === "`") {
+    for (let i = at + 1; i < text.length; i++) {
+      if (text[i] === "\\") i++;
+      else if (text[i] === "`") return i + 1;
+    }
+    return -1;
+  }
+  const close = char === '"' ? '"' : text.startsWith("${", at) ? "}" : ")";
+  for (let i = at + (char === '"' || char === "(" ? 1 : 2); i < text.length; ) {
+    const here = text[i];
+    if (here === "\\") i += 2;
+    else if (here === close) return i + 1;
+    else if (here === "`" || text.startsWith("$(", i) || text.startsWith("${", i) || close !== '"' && (here === '"' || here === "'") || close === ")" && here === "(") {
+      i = skip(text, i);
+      if (i < 0) return -1;
+    } else i++;
+  }
+  return -1;
+}
+function commandsIn(text) {
+  const found = [];
+  let start = 0;
+  const cut = (end, next) => {
+    if (text.slice(start, end).trim()) found.push({ start, end });
+    start = next;
+  };
+  for (let i = 0; i < text.length; ) {
+    const char = text[i] ?? "";
+    const fresh = !text.slice(start, i).trim();
+    if (char === "\\") i += 2;
+    else if (char === "#" && (i === 0 || /[\s;&|(]/.test(text[i - 1] ?? ""))) {
+      const end = text.indexOf("\n", i);
+      cut(i, end < 0 ? text.length : end);
+      i = start;
+    } else if (text.startsWith("<<", i)) {
+      if (!text.startsWith("<<<", i)) return null;
+      i += 3;
+    } else if (char === "'" || char === '"' || char === "`" || /^(?:\$[({]|[<>]\()/.test(text.slice(i, i + 2))) {
+      i = skip(text, i);
+      if (i < 0) return null;
+    } else if (char === "(" || char === ")") {
+      if (char === "(" && !fresh) return null;
+      cut(i, i + 1);
+      i++;
+    } else if (char === "&" && (/[<>]/.test(text[i - 1] ?? "") || text[i + 1] === ">")) i++;
+    else if (/[;&|\n]/.test(char)) {
+      const length = /^(?:&&|\|\||\|&)/.test(text.slice(i, i + 2)) ? 2 : 1;
+      cut(i, i + length);
+      i += length;
+    } else i++;
+  }
+  cut(text.length, text.length);
+  return found;
+}
+function wrapHeavy(text, prefix, heavy) {
+  if (QUEUED.test(text)) return null;
+  const commands = commandsIn(text);
+  if (!commands) return null;
+  let out = "";
+  let copied = 0;
+  let changed = false;
+  for (const { start, end } of commands) {
+    let at = start + (/^\s*/.exec(text.slice(start, end))?.[0].length ?? 0);
+    if (UNKNOWN.test(text.slice(at, end))) return null;
+    for (; ; ) {
+      const rest = text.slice(at, end);
+      const first = (KEYWORDS.exec(rest) ?? STAYS_FIRST.exec(rest))?.[0].length;
+      if (first) {
+        at += first;
+        continue;
+      }
+      const name = ASSIGNMENT.exec(rest)?.[0].length;
+      if (!name) break;
+      let i = at + name;
+      while (i < end && !/\s/.test(text[i] ?? "")) {
+        i = /["'`]/.test(text[i] ?? "") || /^\$[({]/.test(text.slice(i, i + 2)) ? skip(text, i) : i + (text[i] === "\\" ? 2 : 1);
+        if (i < 0) return null;
+      }
+      at = i + (/^\s*/.exec(text.slice(i, end))?.[0].length ?? 0);
+    }
+    if (!heavy(text.slice(at, end).trim())) continue;
+    out += `${text.slice(copied, at)}${prefix}`;
+    copied = at;
+    changed = true;
+  }
+  return changed ? out + text.slice(copied) : null;
+}
+
+// src/cli/hook.ts
+var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var DEFAULT_TIMEOUT_MS = 12e4;
+var MAX_TIMEOUT_MS = 6e5;
+var WAIT_MS = 24e4;
+var MIN_WAIT_MS = 6e4;
+var limit = (name, fallback) => Number(process.env[name]) || fallback;
+function busy(needs) {
+  const tickets = readTickets();
+  return needs.some((needMb) => !decide({ order: Date.now(), needMb, alone: needMb === null }, tickets, readMemory(), (0, import_node_os3.cpus)().length).go);
+}
+function answer(agent, event, isBusy = busy) {
+  if (!isRecord(event) || event.tool_name !== "Bash" || !isRecord(event.tool_input)) return null;
+  const input = event.tool_input;
+  if (typeof input.command !== "string" || process.env.LONGRUN_QUEUE === "0") return null;
+  const cwd = typeof event.cwd === "string" ? event.cwd : process.cwd();
+  const needs = [];
+  const heavy = (command2) => {
+    const plan = planFor(command2, cwd);
+    if (plan.queue) needs.push(plan.needMb);
+    return plan.queue;
+  };
+  if (wrapHeavy(input.command, "", heavy) === null || needs.length === 0) return null;
+  const foreground = agent === "claude" && input.run_in_background !== true;
+  const waits = foreground && isBusy(needs);
+  const asked = typeof input.timeout === "number" ? input.timeout : limit("BASH_DEFAULT_TIMEOUT_MS", DEFAULT_TIMEOUT_MS);
+  const timeout = waits ? Math.max(asked, Math.min(limit("BASH_MAX_TIMEOUT_MS", MAX_TIMEOUT_MS), asked + WAIT_MS)) : asked;
+  const wait = foreground ? `--wait ${Math.round(Math.max(MIN_WAIT_MS, timeout - asked) / 1e3)} ` : "";
+  const command = wrapHeavy(input.command, `jobrun ${wait}-- `, heavy);
+  if (command === null) return null;
+  const hookSpecificOutput = agent === "claude" ? { hookEventName: "PreToolUse", updatedInput: { ...input, command, ...waits ? { timeout } : {} } } : { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { command } };
+  return { hookSpecificOutput };
+}
+async function hook(agent) {
+  try {
+    let text = "";
+    for await (const chunk of process.stdin) text += String(chunk);
+    const out = agent === "claude" || agent === "codex" ? answer(agent, JSON.parse(text)) : null;
+    if (out) process.stdout.write(JSON.stringify(out));
+  } catch {
+  }
+}
+
+// src/cli/install.ts
+var import_node_fs6 = require("node:fs");
+var import_node_os4 = require("node:os");
+var import_node_path6 = require("node:path");
+var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var AGENTS2 = ["claude", "codex"];
+var MARK = "longrun-hook";
+var lineFor = (agent) => `: ${MARK}; L="$HOME/.local/bin/longrun"; [ ! -x "$L" ] || "$L" hook ${agent}`;
+function configOf(agent) {
+  return agent === "claude" ? (0, import_node_path6.join)(process.env.CLAUDE_CONFIG_DIR || (0, import_node_path6.join)((0, import_node_os4.homedir)(), ".claude"), "settings.json") : (0, import_node_path6.join)(process.env.CODEX_HOME || (0, import_node_path6.join)((0, import_node_os4.homedir)(), ".codex"), "hooks.json");
+}
+var isOurs = (hook2) => isRecord2(hook2) && typeof hook2.command === "string" && hook2.command.includes(MARK);
+function withHook(config, agent) {
+  const hooks2 = isRecord2(config.hooks) ? config.hooks : {};
+  const groups = Array.isArray(hooks2.PreToolUse) ? hooks2.PreToolUse : [];
+  const others = groups.flatMap((group) => {
+    if (!isRecord2(group) || !Array.isArray(group.hooks) || !group.hooks.some(isOurs)) return [group];
+    const left = group.hooks.filter((hook2) => !isOurs(hook2));
+    return left.length ? [{ ...group, hooks: left }] : [];
+  });
+  const own = agent ? [{ matcher: "^Bash$", hooks: [{ type: "command", command: lineFor(agent), timeout: 5 }] }] : [];
+  const next = [...others, ...own];
+  const { PreToolUse: _, ...rest } = hooks2;
+  const all = next.length ? { ...hooks2, PreToolUse: next } : rest;
+  const { hooks: __, ...plain } = config;
+  return Object.keys(all).length || isRecord2(config.hooks) ? { ...config, hooks: all } : plain;
+}
+function load(path) {
+  if (!(0, import_node_fs6.existsSync)(path)) return {};
+  const config = JSON.parse((0, import_node_fs6.readFileSync)(path, "utf8"));
+  if (!isRecord2(config)) throw new Error(`${path} is not a JSON object`);
+  return config;
+}
+function change(agent, add) {
+  const link2 = configOf(agent);
+  if (!(0, import_node_fs6.existsSync)((0, import_node_path6.dirname)(link2))) return `${agent}: not installed here`;
+  const path = (0, import_node_fs6.existsSync)(link2) ? (0, import_node_fs6.realpathSync)(link2) : link2;
+  const config = load(path);
+  const next = withHook(config, add ? agent : void 0);
+  if (JSON.stringify(next) === JSON.stringify(config)) return `${agent}: nothing to change`;
+  if ((0, import_node_fs6.existsSync)(path)) (0, import_node_fs6.copyFileSync)(path, `${path}.before-longrun`);
+  (0, import_node_fs6.writeFileSync)(`${path}.longrun.tmp`, `${JSON.stringify(next, null, 2)}
+`);
+  (0, import_node_fs6.renameSync)(`${path}.longrun.tmp`, path);
+  return `${agent}: ${add ? "added to" : "removed from"} ${path}`;
+}
+function link(name, target) {
+  const path = (0, import_node_path6.join)((0, import_node_os4.homedir)(), ".local", "bin", name);
+  let there;
+  try {
+    there = (0, import_node_fs6.lstatSync)(path);
+  } catch {
+  }
+  if (there && !there.isSymbolicLink()) throw new Error(`${path} is not a link; move it first`);
+  if (there && (0, import_node_fs6.readlinkSync)(path) === target) return `${path}: already linked`;
+  (0, import_node_fs6.mkdirSync)((0, import_node_path6.dirname)(path), { recursive: true });
+  if (there) (0, import_node_fs6.unlinkSync)(path);
+  (0, import_node_fs6.symlinkSync)(target, path);
+  return `${path} -> ${target}`;
+}
+function hooks(action, only, bin) {
+  const agents = AGENTS2.filter((agent) => only === void 0 || agent === only);
+  if (agents.length === 0) {
+    console.error(`longrun: unknown agent ${only}`);
+    return 2;
+  }
+  if (action === "install") {
+    for (const name of ["longrun", "jobrun"]) console.log(link(name, (0, import_node_path6.join)(bin, name)));
+    for (const agent of agents) console.log(change(agent, true));
+    if (!(process.env.PATH ?? "").split(import_node_path6.delimiter).includes((0, import_node_path6.join)((0, import_node_os4.homedir)(), ".local", "bin"))) console.log("Add ~/.local/bin to PATH: the hook calls `jobrun`.");
+    if (agents.includes("codex")) console.log("Codex: open /hooks once and trust the new hook; it is skipped until then.");
+    return 0;
+  }
+  if (action === "uninstall") {
+    for (const agent of agents) console.log(change(agent, false));
+    return 0;
+  }
+  if (action === "status") {
+    for (const agent of agents) {
+      const config = load(configOf(agent));
+      const groups = isRecord2(config.hooks) && Array.isArray(config.hooks.PreToolUse) ? config.hooks.PreToolUse : [];
+      console.log(`${agent}: ${groups.some((group) => isRecord2(group) && Array.isArray(group.hooks) && group.hooks.some(isOurs)) ? "on" : "off"}`);
+    }
+    return 0;
+  }
+  console.error("usage: longrun hooks install|uninstall|status [claude|codex]");
+  return 2;
+}
+
+// src/cli/run.ts
+var import_node_child_process = require("node:child_process");
+var import_node_fs7 = require("node:fs");
+var import_node_os5 = require("node:os");
+var import_node_path8 = require("node:path");
+
+// src/locale.ts
+function language(locale) {
+  return /^pt(?:-|$)/i.test(locale) ? "pt" : "en";
+}
+
+// src/format.ts
+var englishClock = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
+var dates = {
+  en: new Intl.DateTimeFormat("en", { day: "2-digit", month: "2-digit" }),
+  pt: new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit" })
+};
+var pad = (n) => String(n).padStart(2, "0");
+function duration(ms) {
+  const seconds = Math.max(Math.round(ms / 1e3), 0);
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 10) return `${minutes} min ${pad(seconds % 60)} s`;
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h ${pad(minutes % 60)} min`;
+}
+function clock(at, locale = "pt-BR") {
+  if (language(locale) === "en") return englishClock.format(at);
+  const date = new Date(at);
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+var SOON_MS = 20 * 60 * 6e4;
+var FAR_MS = 6.5 * 24 * 60 * 6e4;
+
+// src/cli/session.ts
+var import_node_path7 = require("node:path");
+function currentSession(cwd = process.cwd()) {
+  const env2 = process.env;
+  const orcaSessionId = env2.ORCA_AGENT_SESSION_ID || void 0;
+  const provider = env2.ORCA_SHARED_TOOL_PROCESS_PROVIDER || void 0;
+  const procs = readProcs();
+  for (let up = procs.get(process.ppid); up; up = procs.get(up.ppid)) {
+    const agent = agentOf(up);
+    if (!agent) continue;
+    const sessionId = (agent === "codex" ? env2.CODEX_THREAD_ID : env2.CLAUDE_CODE_SESSION_ID) || void 0;
+    return { ...sessionOf(up, "/proc"), ...sessionId ? { sessionId } : {}, ...orcaSessionId ? { orcaSessionId } : {} };
+  }
+  if (!orcaSessionId) return void 0;
+  return { id: `orca:${orcaSessionId}`, label: provider ? `${provider} · ${(0, import_node_path7.basename)(cwd)}` : (0, import_node_path7.basename)(cwd), agent: "other", orcaSessionId, ...provider ? { provider } : {} };
+}
+
+// src/cli/run.ts
+var EXIT_BUSY = 75;
+var POLL_MS = 1e3;
+var SAMPLE_MS = 1e3;
+var SLOW_SAMPLE_MS = 3e3;
+var SETTLED_MS = 3e4;
+var gb = (mb2) => `${(mb2 / 1024).toFixed(1)} GB`;
+var say = (text) => process.stderr.write(`longrun: ${text}
+`);
+function describeTicket(ticket, now = Date.now()) {
+  const command = ticket.command.length > 70 ? `${ticket.command.slice(0, 69)}…` : ticket.command;
+  const left = ticket.state === "running" && ticket.expectedMs && ticket.runningSince ? ticket.expectedMs - (now - ticket.runningSince) : void 0;
+  const time = left === void 0 ? void 0 : left > 0 ? `about ${duration(left)} left` : "over its usual time";
+  const about = [ticket.who, time].filter(Boolean).join(", ");
+  return `\`${command}\`${about ? ` (${about})` : ""}`;
+}
+function whyWaiting(decision, own, others) {
+  const running = others.filter((ticket) => ticket.state === "running");
+  const list = running.map((ticket) => describeTicket(ticket)).join(", ");
+  if (decision.reason === "memory") return `needs ${gb(decision.needMb)} of memory and ${gb(decision.usableMb ?? 0)} can be used${list ? `; running: ${list}` : ", held by apps outside the queue"}`;
+  if (decision.reason === "alone" && own.alone) return `${own.needMb === null ? "first run, measured alone" : "runs alone"}; running: ${list}`;
+  if (decision.reason === "pressure") return `the machine is short of memory now; running: ${list}`;
+  const ahead = others.filter((ticket) => ticket.state === "waiting" && ticket.order < own.order).length;
+  return [ahead ? `${ahead} ahead` : "", list ? `running: ${list}` : ""].filter(Boolean).join("; ");
+}
+function stamp(at) {
+  const pad2 = (value) => String(value).padStart(2, "0");
+  return `${at.getFullYear()}-${pad2(at.getMonth() + 1)}-${pad2(at.getDate())}-${pad2(at.getHours())}${pad2(at.getMinutes())}${pad2(at.getSeconds())}`;
+}
+function openLog(options, title) {
+  try {
+    const dir = options.dir ?? jobsDir();
+    (0, import_node_fs7.mkdirSync)(dir, { recursive: true });
+    const name = options.name ?? title.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+    const path = (0, import_node_path8.join)(dir, `${name}-${stamp(/* @__PURE__ */ new Date())}`);
+    return (0, import_node_fs7.existsSync)(`${path}.log`) ? `${path}-${process.pid}.log` : `${path}.log`;
+  } catch {
+    return void 0;
+  }
+}
+function sameOutput() {
+  try {
+    const [out, err] = [(0, import_node_fs7.fstatSync)(1), (0, import_node_fs7.fstatSync)(2)];
+    return out.dev === err.dev && out.ino === err.ino;
+  } catch {
+    return true;
+  }
+}
+var codeOf = (code, signal) => code ?? 128 + (signal ? import_node_os5.constants.signals[signal] : 1);
+async function run(options) {
+  const [program = "", ...args] = options.command;
+  const title = options.command.join(" ");
+  const cwd = process.cwd();
+  const nested = Boolean(process.env.LONGRUN_HELD || process.env.JOBRUN_LOG);
+  const held = Boolean(process.env.LONGRUN_HELD) || process.env.LONGRUN_QUEUE === "0";
+  let stopped;
+  let child;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => {
+      if (child && !(signal === "SIGINT" && process.stdin.isTTY)) child.kill(signal);
+      stopped = signal;
+    });
+  }
+  const plan = planFor(title, cwd);
+  const queued = !held && (options.alone || (options.queue ?? (!nested && plan.queue)));
+  const session = nested && !queued ? void 0 : currentSession(cwd);
+  let place;
+  if (queued) {
+    try {
+      place = new Place({ command: title, cwd, needMb: plan.needMb, alone: options.alone || plan.needMb === null, who: session?.label, expectedMs: plan.ms });
+      const arrived = Date.now();
+      for (let told = ""; ; ) {
+        const { decision, others } = await place.tryStart();
+        if (decision.go) {
+          if (told) say(`started after ${duration(Date.now() - arrived)}`);
+          break;
+        }
+        if (stopped) {
+          place.leave();
+          return codeOf(null, stopped);
+        }
+        const why = whyWaiting(decision, place.ticket, others);
+        if (Date.now() - arrived >= options.waitMs) {
+          place.leave();
+          say(`NOT RUN: no room after ${duration(options.waitMs)} (${why}). Run it again later, or in the background so it can wait; \`longrun status\` shows the queue.`);
+          return EXIT_BUSY;
+        }
+        if (!told) say(`queued: ${why}`);
+        told = why;
+        await new Promise((resolve2) => setTimeout(resolve2, POLL_MS));
+      }
+    } catch (error) {
+      say(`queue unavailable (${error instanceof Error ? error.message : String(error)}); running now`);
+      place?.leave();
+      place = void 0;
+    }
+  }
+  const path = options.log && !nested ? openLog(options, title) : void 0;
+  const meta = { session: session ?? null, command: title, cwd, pid: process.pid, startedAt: Date.now() };
+  let log;
+  if (path) {
+    try {
+      writeJson(`${path}.meta.json`, meta);
+      log = (0, import_node_fs7.createWriteStream)(path);
+      log.on("error", () => void 0);
+    } catch {
+      say("cannot write the log; running without it");
+    }
+  }
+  const env2 = { ...process.env, ...log && path ? { JOBRUN_LOG: path } : {}, ...place ? { LONGRUN_HELD: "1" } : {} };
+  const merged = Boolean(log) && sameOutput();
+  child = merged ? (0, import_node_child_process.spawn)("sh", ["-c", 'exec "$@" 2>&1', "sh", program, ...args], { env: env2, stdio: ["inherit", "pipe", "inherit"] }) : (0, import_node_child_process.spawn)(program, args, { env: env2, stdio: log ? ["inherit", "pipe", "pipe"] : "inherit" });
+  if (stopped) child.kill(stopped);
+  for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+    if (!from) continue;
+    from.pipe(to, { end: false });
+    if (log) from.pipe(log, { end: false });
+    to.on("error", () => from.destroy());
+  }
+  let peak = 0;
+  let sampler;
+  const sample = () => {
+    const used = child?.pid ? treeMb(child.pid) : 0;
+    peak = Math.max(peak, used);
+    try {
+      place?.measured(used);
+    } catch {
+    }
+    sampler = setTimeout(sample, Date.now() - meta.startedAt < SETTLED_MS ? SAMPLE_MS : SLOW_SAMPLE_MS);
+  };
+  if (!nested || place) sampler = setTimeout(sample, SAMPLE_MS / 4);
+  const running = child;
+  const code = await new Promise((resolve2) => {
+    running.on("error", (error) => {
+      say(error.message);
+      resolve2(error.code === "ENOENT" ? 127 : 126);
+    });
+    running.on("close", (exit, signal) => resolve2(stopped ? codeOf(null, stopped) : codeOf(exit, signal)));
+  });
+  clearTimeout(sampler);
+  place?.leave();
+  if (!nested || place) {
+    try {
+      if (peak > 0 || code === 0) remember(title, cwd, { mb: Math.max(peak, 1), ms: Date.now() - meta.startedAt, at: Date.now() }, code === 0);
+    } catch {
+    }
+  }
+  if (log && path) {
+    const written = log;
+    await new Promise((resolve2) => written.end(resolve2));
+    try {
+      writeJson(`${path}.meta.json`, { ...meta, ...peak ? { peakMb: peak } : {}, exitCode: code });
+    } catch {
+    }
+  }
+  return code;
+}
+
+// src/cli/status.ts
+var import_node_os7 = require("node:os");
+var import_node_path10 = require("node:path");
+
+// src/usage.ts
+var import_node_child_process2 = require("node:child_process");
+var import_node_fs8 = require("node:fs");
+var import_node_os6 = require("node:os");
+var import_node_path9 = require("node:path");
+var TIMEOUT_MS = 25e3;
+var isRecord3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var percent = (value) => Math.max(0, Math.min(100, Math.round(value)));
+var ORCA_NAMES = {
+  claude: "Claude",
+  codex: "Codex",
+  gemini: "Gemini",
+  antigravity: "Antigravity",
+  cursor: "Cursor",
+  copilot: "Copilot",
+  opencodeGo: "OpenCode",
+  kimi: "Kimi",
+  minimax: "MiniMax",
+  grok: "Grok",
+  zcode: "ZCode",
+  muse: "Muse",
+  mistralVibe: "Mistral"
+};
+var ORCA_WINDOWS = [["session", "5h"], ["weekly", "week"], ["monthly", "month"]];
+function orcaUsage(answer2) {
+  const limits2 = isRecord3(answer2) && isRecord3(answer2.result) ? answer2.result.rateLimits : void 0;
+  if (!isRecord3(limits2)) return [];
+  return Object.entries(ORCA_NAMES).flatMap(([id, name]) => {
+    const provider = limits2[id];
+    if (!isRecord3(provider)) return [];
+    const windows = ORCA_WINDOWS.flatMap(([key, kind]) => {
+      const window = provider[key];
+      if (!isRecord3(window) || typeof window.usedPercent !== "number") return [];
+      return [{ kind, used: percent(window.usedPercent), ...typeof window.resetsAt === "number" ? { resetsAt: window.resetsAt } : {} }];
+    });
+    return windows.length ? [{ id, name, agent: id === "claude" || id === "codex" ? id : "other", windows }] : [];
+  });
+}
+function orcaCommand(platform = process.platform, exists = import_node_fs8.existsSync) {
+  if (platform === "linux") {
+    const shim = (0, import_node_path9.join)(process.env.XDG_CONFIG_HOME || (0, import_node_path9.join)((0, import_node_os6.homedir)(), ".config"), "orca", "linux-orca-cli-shim", "orca");
+    return exists(shim) ? shim : "orca-ide";
+  }
+  const installed = platform === "win32" && process.env.LOCALAPPDATA ? (0, import_node_path9.join)(process.env.LOCALAPPDATA, "Programs", "orca", "resources", "bin", "orca.exe") : "";
+  return installed && exists(installed) ? installed : "orca";
+}
+function readUsageJson(command, args) {
+  return new Promise((resolve2, reject) => {
+    (0, import_node_child_process2.execFile)(command, args, { timeout: TIMEOUT_MS, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+      if (error) return reject(error);
+      try {
+        resolve2(JSON.parse(stdout.slice(stdout.indexOf("{"), stdout.lastIndexOf("}") + 1)));
+      } catch (cause) {
+        reject(cause);
+      }
+    });
+  });
+}
+
+// src/cli/status.ts
+var USAGE_FRESH_MS = 6e4;
+var NEAR = 80;
+var FULL = 95;
+var LOW_MB = 2048;
+var LIMIT = { "5h": "5h", week: "week", month: "month" };
+async function limits() {
+  const cache = (0, import_node_path10.join)(queueDir(), "usage");
+  const last = readJson(cache);
+  if (last?.at && Date.now() - last.at < USAGE_FRESH_MS) return orcaUsage(last.answer);
+  try {
+    const answer2 = await readUsageJson(orcaCommand(), ["account", "list", "--json"]);
+    const lines = orcaUsage(answer2);
+    if (lines.length) writeJson(cache, { at: Date.now(), answer: { result: { rateLimits: Object.fromEntries(lines.map((line) => [line.id, limitsOf(line)])) } } });
+    return lines;
+  } catch {
+    return [];
+  }
+}
+function limitsOf(line) {
+  const key = { "5h": "session", week: "weekly", month: "monthly" };
+  return Object.fromEntries(line.windows.map((window) => [key[window.kind], { usedPercent: window.used, resetsAt: window.resetsAt }]));
+}
+function resetsAt(at, now = Date.now()) {
+  const day = at - now < 20 * 60 * 6e4 ? "" : `${new Date(at).toLocaleDateString("en", { weekday: "short", month: "short", day: "numeric" })} `;
+  return `${day}${clock(at)}`;
+}
+function adviceFor(status, now = Date.now()) {
+  const advice = [];
+  for (const { name, windows } of status.limits) {
+    for (const { kind, used, resetsAt: at } of windows) {
+      if (used < NEAR) continue;
+      const until = at ? ` until ${resetsAt(at, now)}` : "";
+      advice.push(used >= FULL ? `${name}'s ${LIMIT[kind]} limit is almost spent (${used}%): finish and save what is open, start nothing long${until}.` : `${name}'s ${LIMIT[kind]} limit is at ${used}%: no subagents or broad reads${until}.`);
+    }
+  }
+  if (status.memory && status.memory.usableMb < LOW_MB) advice.push("Little memory left: run one heavy command at a time, through `jobrun`.");
+  if (status.queue.waiting.length) advice.push("Commands are waiting: run a new heavy one in the background, and work on something else meanwhile.");
+  return advice;
+}
+async function readStatus() {
+  const tickets = readTickets();
+  const running = tickets.filter((ticket) => ticket.state === "running");
+  const memory = readMemory();
+  const status = {
+    memory: memory ? { ...memory, usableMb: Math.max(0, memory.availableMb - memory.floorMb - growthMb(running)) } : null,
+    cpu: { cores: (0, import_node_os7.cpus)().length, load: Math.round(((0, import_node_os7.loadavg)()[0] ?? 0) * 10) / 10 },
+    queue: { running, waiting: tickets.filter((ticket) => ticket.state === "waiting") },
+    limits: await limits()
+  };
+  return { ...status, advice: adviceFor(status) };
+}
+var gb2 = (mb2) => `${(mb2 / 1024).toFixed(1)} GB`;
+function statusText({ memory, cpu, queue, limits: lines, advice }, now = Date.now()) {
+  const out = [];
+  if (memory) out.push(`Memory: ${gb2(memory.usableMb)} for new commands (${gb2(memory.availableMb)} of ${gb2(memory.totalMb)} free, ${gb2(memory.floorMb)} kept)${memory.pressure > 10 ? ", under pressure" : ""}`);
+  out.push(`CPU: load ${cpu.load} on ${cpu.cores} cores`);
+  out.push(queue.running.length + queue.waiting.length === 0 ? "Queue: empty" : `Queue: ${queue.running.length} running, ${queue.waiting.length} waiting`);
+  for (const ticket of queue.running) out.push(`  running ${describeTicket(ticket, now)}, ${gb2(ticket.currentMb)}`);
+  for (const ticket of queue.waiting) out.push(`  waiting ${describeTicket(ticket, now)}${ticket.needMb === null ? "" : `, needs ${gb2(ticket.needMb)}`}, for ${duration(now - ticket.order)}`);
+  for (const { name, windows } of lines) out.push(`${name}: ${windows.map(({ kind, used, resetsAt: at }) => `${LIMIT[kind]} ${used}%${at ? ` (resets ${resetsAt(at, now)})` : ""}`).join(", ")}`);
+  for (const line of advice) out.push(`! ${line}`);
+  return out.join("\n");
+}
+
+// src/cli/main.ts
+var USAGE = `usage:
+  longrun run [-n name] [-d dir] [--queue | --alone | --no-queue] [--wait seconds] [--no-log] -- command...
+      runs a command once there is room for it; exits 75, without running it, when there is none;
+      --alone keeps everything else in the queue out while it runs
+  longrun status [--json]
+      free memory, the queue, and how much of each agent's plan is left
+  longrun hooks install|uninstall|status [claude|codex]
+      sends the agents' heavy commands through the queue on their own`;
+var DEFAULT_WAIT_S = 30 * 60;
+function parseRun(args) {
+  const options = { command: [], waitMs: Number(process.env.LONGRUN_WAIT || DEFAULT_WAIT_S) * 1e3, log: true };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "--") {
+      options.command = args.slice(i + 1);
+      break;
+    }
+    if (arg === "--queue") options.queue = true;
+    else if (arg === "--alone") options.alone = true;
+    else if (arg === "--no-queue") options.queue = false;
+    else if (arg === "--no-log") options.log = false;
+    else if (arg === "-n" || arg === "-d" || arg === "--wait") {
+      const value = args[++i];
+      if (value === void 0) return null;
+      if (arg === "-n") options.name = value;
+      else if (arg === "-d") options.dir = value;
+      else options.waitMs = Number(value) * 1e3;
+    } else if (arg.startsWith("-")) return null;
+    else {
+      options.command = args.slice(i);
+      break;
+    }
+  }
+  return options.command.length && Number.isFinite(options.waitMs) ? options : null;
+}
+async function main([name, ...args]) {
+  if (name === "run") {
+    const options = parseRun(args);
+    if (options) process.exitCode = await run(options);
+    else {
+      console.error(USAGE);
+      process.exitCode = 2;
+    }
+  } else if (name === "status") {
+    const status = await readStatus();
+    console.log(args.includes("--json") ? JSON.stringify(status, null, 2) : statusText(status));
+  } else if (name === "hook") await hook(args[0]);
+  else if (name === "hooks") process.exitCode = hooks(args[0], args[1], (0, import_node_path11.dirname)((0, import_node_fs9.realpathSync)(process.argv[1] ?? "")));
+  else {
+    console.log(USAGE);
+    process.exitCode = name === void 0 || name === "help" || name === "--help" ? 0 : 2;
+  }
+}
+
+// src/cli/bin.ts
+main(process.argv.slice(2)).catch((error) => {
+  console.error(`longrun: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+});

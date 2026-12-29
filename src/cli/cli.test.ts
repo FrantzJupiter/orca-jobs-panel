@@ -1,0 +1,156 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { assert, test } from 'orca/testing'
+import { answer } from './hook'
+import { lineFor, withHook } from './install'
+import { parseRun } from './main'
+import { readMemory, treeMb, type Memory } from './memory'
+import { bare, keyOf, knownOf, mayBeHeavy, repositoryOf, withRun } from './peaks'
+import { decide, growthMb, type Ticket } from './queue'
+import { commandsIn, wrapHeavy } from './rewrite'
+import { adviceFor } from './status'
+
+const memory = (over: Partial<Memory> = {}): Memory =>
+  ({ totalMb: 22_000, availableMb: 13_000, swapTotalMb: 8_000, swapFreeMb: 8_000, floorMb: 3_000, pressure: 0, ...over })
+const ticket = (over: Partial<Ticket>): Ticket =>
+  ({ pid: 1, order: 1, command: 'bun run build', cwd: '/repo', needMb: 4_000, alone: false, state: 'running', currentMb: 4_000, ...over })
+const own = { order: 10, needMb: 3_000, alone: false }
+const unmeasured = { order: 10, needMb: null, alone: true }
+const reason = (...args: Parameters<typeof decide>) => {
+  const decision = decide(...args)
+  return decision.go ? 'go' : decision.reason
+}
+
+test('commands run together while their expected peaks fit', () => {
+  assert.equal(reason(own, [], memory(), 12), 'go')
+  assert.equal(reason(own, [ticket({})], memory(), 12), 'go')
+  // The same 13 GB free, but the running build has yet to take 8 of them.
+  const early = ticket({ needMb: 8_500, currentMb: 500 })
+  assert.equal(growthMb([early]), 8_000)
+  assert.equal(reason(own, [early], memory(), 12), 'memory')
+  assert.equal(reason(own, [ticket({}), ticket({ pid: 2 }), ticket({ pid: 3 })], memory(), 12), 'cpu')
+  assert.equal(reason(own, [ticket({})], memory({ pressure: 25 }), 12), 'pressure')
+})
+
+test('a command nobody measured runs alone, and so does everything without a memory reading', () => {
+  assert.equal(reason(unmeasured, [], memory(), 12), 'go')
+  assert.equal(reason(unmeasured, [ticket({})], memory(), 12), 'alone')
+  assert.equal(reason(own, [ticket({ alone: true })], memory(), 12), 'alone')
+  assert.equal(reason(own, [], undefined, 8), 'go')
+  assert.equal(reason(own, [ticket({})], undefined, 8), 'alone')
+})
+
+test('the queue keeps its order, except behind one that waits for memory no queued command holds', () => {
+  const first = ticket({ state: 'waiting', order: 5, needMb: 12_000, currentMb: 0 })
+  assert.equal(reason(own, [first], memory(), 12), 'ahead')
+  assert.equal(reason(own, [{ ...first, stuck: true }], memory(), 12), 'go')
+  assert.equal(reason(own, [{ ...first, order: 20 }], memory(), 12), 'go')
+})
+
+test('reads free memory and the memory of a process tree', () => {
+  const root = mkdtempSync(join(tmpdir(), 'longrun-proc-'))
+  const proc = (pid: number, ppid: number, anon: number) => {
+    mkdirSync(join(root, String(pid)))
+    writeFileSync(join(root, String(pid), 'stat'), `${pid} (a (b) c) S ${ppid} 0`)
+    writeFileSync(join(root, String(pid), 'status'), `Name:\tx\nRssAnon:\t${anon * 1024} kB\nRssFile:\t999999 kB\nVmSwap:\t1024 kB\n`)
+  }
+  proc(10, 1, 100)
+  proc(11, 10, 200)
+  proc(12, 11, 300)
+  proc(20, 1, 5_000)
+  assert.equal(treeMb(10, root), 603)
+  assert.equal(readMemory(root), undefined)
+  const info = (swapFree: number) => writeFileSync(join(root, 'meminfo'), `MemTotal: ${22_000 * 1024} kB\nMemAvailable: ${9_000 * 1024} kB\nSwapTotal: ${8_000 * 1024} kB\nSwapFree: ${swapFree * 1024} kB\n`)
+  info(8_000)
+  assert.equal(readMemory(root)?.floorMb, 3_072)
+  info(100)
+  assert.equal(readMemory(root)?.floorMb, 5_120)
+})
+
+test('a command is known by its repository and what it runs, not by how it was written', () => {
+  const root = mkdtempSync(join(tmpdir(), 'longrun-repo-'))
+  mkdirSync(join(root, 'main', '.git'), { recursive: true })
+  mkdirSync(join(root, 'main', 'packages'))
+  mkdirSync(join(root, 'tree'))
+  writeFileSync(join(root, 'tree', '.git'), `gitdir: ${root}/main/.git/worktrees/tree\n`)
+  assert.equal(repositoryOf(join(root, 'main', 'packages')), join(root, 'main'))
+  assert.equal(repositoryOf(join(root, 'tree')), join(root, 'main'))
+  assert.equal(bare('cd /repo && CI=1 timeout 300 nice -n 19 tools/heavy.sh bun run check 2>&1'), 'bun run check')
+  assert.equal(keyOf('bun run check > /tmp/a.log 2>&1', root), keyOf('bun run check', root))
+  assert.notEqual(keyOf('bun run check', join(root, 'main')), keyOf('bun run check', root))
+})
+
+test('earlier runs say what to set aside; a run cut short never makes a command look light', () => {
+  const now = Date.now()
+  assert.deepEqual(knownOf([{ mb: 1_000, ms: 10, at: now }, { mb: 2_000, ms: 30, at: now }], now), { needMb: 2_200, ms: 30 })
+  assert.equal(knownOf([{ mb: 1_000, ms: 10, at: 0 }], now), undefined)
+  assert.equal(withRun(undefined, { mb: 50, ms: 1, at: now }, false), undefined)
+  const before = [{ mb: 900, ms: 1, at: now }]
+  assert.equal(withRun(before, { mb: 50, ms: 1, at: now }, false), before)
+  assert.equal(withRun(before, { mb: 4_000, ms: 1, at: now }, false)?.length, 2)
+})
+
+test('only a test, build or check started by its runner may be heavy', () => {
+  for (const command of ['bun run check', 'npm run -s check', 'bun --bun run --silent build', 'npx playwright test', 'cargo build --release', 'tools/ci-local.sh', 'bash tools/build-desktop.sh --head', 'timeout 60 bunx vue-tsc --noEmit', 'python3 -m pytest -q'])
+    assert.equal(mayBeHeavy(command), true, command)
+  for (const command of ['cat a.test.ts', 'git add x.spec.ts', 'grep -rn "bun run build" .', 'bun run dev', 'vitest --watch', 'cargo build --help', 'ls', 'bun install', 'sed -i s/a/b/ x.test.ts', 'echo "bun run test"'])
+    assert.equal(mayBeHeavy(command), false, command)
+})
+
+const wrap = (text: string) => wrapHeavy(text, 'jobrun -- ', mayBeHeavy)
+
+test('only the heavy commands of a line go through the queue', () => {
+  assert.equal(wrap('bun run check'), 'jobrun -- bun run check')
+  assert.equal(wrap('cd "/a b" && bun run check 2>&1 | tail -40'), 'cd "/a b" && jobrun -- bun run check 2>&1 | tail -40')
+  assert.equal(wrap('CI=1 NAME="a $(date) b" bun run test; echo "exit $?"'), 'CI=1 NAME="a $(date) b" jobrun -- bun run test; echo "exit $?"')
+  assert.equal(wrap('bun run lint &&\n  bun run build'), 'jobrun -- bun run lint &&\n  jobrun -- bun run build')
+  assert.equal(wrap('(cd x && timeout 300 cargo test) &'), '(cd x && jobrun -- timeout 300 cargo test) &')
+  assert.equal(wrap('for s in a b; do bun run test $s; done'), 'for s in a b; do jobrun -- bun run test $s; done')
+  assert.equal(wrap('if ! bun run test; then echo no; fi'), 'if ! jobrun -- bun run test; then echo no; fi')
+  assert.equal(wrap('nohup bun run build &> out.log &'), 'nohup jobrun -- bun run build &> out.log &')
+  assert.equal(wrap('# bun run test\nbun run build'), '# bun run test\njobrun -- bun run build')
+})
+
+test('a line that is not heavy, already queued or not understood stays as it is', () => {
+  for (const line of ['git status', 'echo "bun run check && bun run test"', "grep 'x; bun run test' a", 'jobrun -- bun run check', 'cd x && tools/heavy.sh bun run check', '~/bin/jobrun -n a -- cargo build',
+    "cat > a.sh <<'EOF'\nbun run test\nEOF", 'case $x in a) bun run test;; esac', 'f() { bun run test; }', 'bun run test "open', 'echo $(bun run test', 'x=$(bun run test)'])
+    assert.equal(wrap(line), null, line)
+  assert.deepEqual(commandsIn('a "$(b ")")" 2>&1 | c'), [{ start: 0, end: 18 }, { start: 19, end: 21 }])
+})
+
+test('Claude keeps its own permission rules and gets time to wait; Codex needs an allow', () => {
+  const event = { tool_name: 'Bash', cwd: '/nowhere', tool_input: { command: 'bun run check', description: 'Check' } }
+  const idle = () => false
+  assert.deepEqual(answer('claude', event, idle), { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { command: 'jobrun --wait 60 -- bun run check', description: 'Check' } } })
+  assert.deepEqual(answer('claude', event, () => true), { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { command: 'jobrun --wait 240 -- bun run check', description: 'Check', timeout: 360_000 } } })
+  const background = { ...event, tool_input: { command: 'bun run check', run_in_background: true } }
+  assert.deepEqual(answer('claude', background, () => true), { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { command: 'jobrun -- bun run check', run_in_background: true } } })
+  assert.deepEqual(answer('codex', event, () => true), { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command: 'jobrun -- bun run check' } } })
+  for (const other of [null, {}, { tool_name: 'Read', tool_input: {} }, { ...event, tool_input: { command: 'ls' } }]) assert.equal(answer('claude', other, idle), null)
+})
+
+test('installing keeps the hooks already there, once, and uninstalling gives them back', () => {
+  const before = { model: 'x', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'a' }] }], PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'b' }] }] } }
+  const after = withHook(before, 'claude')
+  assert.equal(JSON.stringify(after).split(JSON.stringify(lineFor('claude'))).length, 2)
+  assert.deepEqual(withHook(after, 'claude'), after)
+  assert.deepEqual(withHook(after), before)
+  assert.deepEqual(withHook(withHook({ model: 'x' }, 'codex')), { model: 'x', hooks: {} })
+})
+
+test('advice comes from the limits and the memory left', () => {
+  const status = { memory: { ...memory(), usableMb: 9_000 }, cpu: { cores: 12, load: 1 }, queue: { running: [], waiting: [] }, limits: [] }
+  assert.deepEqual(adviceFor(status), [])
+  const limits = [{ id: 'claude', name: 'Claude', agent: 'claude' as const, windows: [{ kind: '5h' as const, used: 84 }, { kind: 'week' as const, used: 97 }] }]
+  const advice = adviceFor({ ...status, limits, memory: { ...memory(), usableMb: 500 } })
+  assert.equal(advice.length, 3)
+  assert.match(advice[0] ?? '', /no subagents/)
+  assert.match(advice[1] ?? '', /almost spent/)
+})
+
+test('reads the options of run up to the command', () => {
+  assert.deepEqual(parseRun(['-n', 'x', '--wait', '5', '--', 'bun', '-n']), { command: ['bun', '-n'], name: 'x', waitMs: 5_000, log: true })
+  assert.deepEqual(parseRun(['bun', 'test', '--wait'])?.command, ['bun', 'test', '--wait'])
+  for (const args of [[], ['--'], ['--what', '--', 'x'], ['--wait']]) assert.equal(parseRun(args), null)
+})

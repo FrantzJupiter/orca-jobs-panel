@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **A queue for heavy commands.** `jobrun` measures the memory each command uses and starts the next one
+  only when its usual peak fits beside what is running. Light commands never wait. A command that found no
+  room in time exits 75 without having run.
+- **`longrun status`** tells an agent how much memory is free, what is queued, and how much of each plan is
+  left and when it resets, with `--json` for scripts.
+- **`longrun hooks install`** sends the heavy commands of Claude Code and Codex through the queue on their
+  own. It is optional, keeps your other hooks, and `longrun hooks uninstall` removes it.
+- Agent usage is a compact table of rings, with the time each limit resets always in sight.
+- `jobrun` now needs Node 18 or later, instead of Bash and jq.
+
 ## 0.10.8 - 2026-12-28
 
 - The plugin is now called **Longrun: Agent Jobs & Usage**. Its id, settings and history stay the same, and

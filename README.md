@@ -19,6 +19,8 @@ them, how much of each agent's usage limits is spent.
 - **Agent usage at a glance**: the 5-hour, weekly or monthly limits of Claude, Codex, Gemini and the other
   plans Orca reads, in one compact line each. Hide it with one press.
 - **Search across the whole history**, by name, command, project, agent or failure.
+- **A queue for heavy commands**, so several agents do not exhaust the machine's memory together.
+- **Each agent's limits**, with how much is spent and when they reset.
 - **Status bar and notifications** that work with the panel closed.
 - **Portuguese and English**, following Orca's language.
 
@@ -33,11 +35,28 @@ orca plugin install FrantzJupiter/orca-jobs-panel@v0.10.8
 
 Review the requested access, then open **Jobs** in the right sidebar.
 
-To track your own commands, put the included `bin/jobrun` on your PATH (needs Bash and jq):
+## Queue
+
+`jobrun` runs a command with its log in the panel and, when it is heavy, waits until it fits in memory.
+Clone this repository and link its commands (they need Node 18 or later):
 
 ```sh
-jobrun -- npm test
+ln -s "$PWD/bin/jobrun" "$PWD/bin/longrun" ~/.local/bin/
+jobrun -- npm test     # waits for its turn, then runs
+longrun status         # free memory, the queue, and what is left of each plan
 ```
+
+To send the heavy commands of Claude Code and Codex through it without asking them to:
+
+```sh
+longrun hooks install      # `uninstall` takes it out; your other hooks stay
+```
+
+Codex asks you to trust the new hook once, in `/hooks`. Claude Code judges the command as it will run, so a
+permission rule such as `Bash(npm test)` needs one for `Bash(jobrun:*)` beside it. To let agents plan with
+it, add to your `AGENTS.md` or `CLAUDE.md`:
+
+> Before heavy or long work, or before starting subagents, run `longrun status` and follow its advice.
 
 Linux discovers processes through `/proc`. On macOS and Windows, Longrun tracks watched logs and run folders.
 
@@ -81,17 +100,20 @@ flowchart LR
 | `src/worker.ts` | Watches folders and answers the panel (types in `src/protocol.ts`) |
 | `src/usage.ts` | Reads how much of each agent's plan is used |
 | `src/panel.tsx` | Draws the sidebar |
+| `src/cli/` | `jobrun` and `longrun`: the queue, `status` and the agents' hook |
 
 The full rules are in [How Longrun works](docs/how-it-works.md).
 
 ## Develop
 
-There is no build step: Orca transpiles the files when it loads them.
+The panel has no build step: Orca transpiles the files when it loads them. The command line is bundled into
+`bin/longrun`; run `npm run build` after changing `src/cli` or what it imports.
 
 ```sh
 npm install --no-package-lock
 orca plugin types . --json
 npm exec -- tsc -p .
+npm run check:build           # bin/longrun matches the source
 orca plugin test . --json     # unit and panel tests
 orca plugin check . --json    # renders the panel in each src/panel.check.ts scenario
 orca plugin dev load .        # prints a fingerprint to approve with --approve

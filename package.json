@@ -1,7 +1,13 @@
 {
   "private": true,
+  "scripts": {
+    "build": "esbuild src/cli/bin.ts --bundle --platform=node --target=node18 --format=cjs --charset=utf8 --log-level=warning --outfile=bin/longrun && chmod +x bin/longrun",
+    "check:build": "esbuild src/cli/bin.ts --bundle --platform=node --target=node18 --format=cjs --charset=utf8 --log-level=warning | cmp - bin/longrun",
+    "rings": "node tools/rings.mjs"
+  },
   "devDependencies": {
     "@types/node": "24.10.1",
+    "esbuild": "0.28.2",
     "typescript": "5.9.3"
   }
 }

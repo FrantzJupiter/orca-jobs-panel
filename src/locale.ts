@@ -17,7 +17,7 @@ const EN = {
   'Limite de 5 horas': '5-hour limit',
   'Limite semanal': 'Weekly limit',
   'Limite mensal': 'Monthly limit',
-  '{limit}: redefine {time}': '{limit}: resets {time}',
+  '{limit}, redefine {time}': '{limit}, resets {time}',
   Atualizar: 'Refresh',
   'Atualizar (lido às {time})': 'Refresh (last read at {time})',
   'Buscar no histórico': 'Search history',

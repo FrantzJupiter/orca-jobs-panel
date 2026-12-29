@@ -103,7 +103,7 @@ function cwdOf(root: string, pid: number): string {
 }
 
 /** `claude` or `codex`, whether run directly or as `node …/codex`. */
-function agentOf(proc: Proc): Session['agent'] | undefined {
+export function agentOf(proc: Proc): Session['agent'] | undefined {
   for (const arg of proc.args.slice(0, 2)) {
     const agent = AGENTS[basename(arg)]
     if (agent) return agent
@@ -352,7 +352,7 @@ function newest(list: Proc[] | undefined): Proc | undefined {
   return list?.reduce<Proc | undefined>((best, proc) => (!best || proc.startedAt > best.startedAt ? proc : best), undefined)
 }
 
-function sessionOf(agent: Proc, root: string): Session {
+export function sessionOf(agent: Proc, root: string): Session {
   const kind = agentOf(agent) ?? 'other'
   const name = kind === 'claude' ? 'Claude' : kind === 'codex' ? 'Codex' : 'Agente'
   const where = basename(cwdOf(root, agent.pid))

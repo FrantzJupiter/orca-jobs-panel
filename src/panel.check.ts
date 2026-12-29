@@ -1,5 +1,5 @@
 import { defineCheck } from 'orca/testing'
-import type { Job } from './protocol'
+import type { Job, UsageLine } from './protocol'
 
 const MIN = 60_000
 // Fixed, so the shots of each scenario stay the same.
@@ -127,7 +127,16 @@ const conversation = [
   asked('List local branches ahead of main', 14, { status: 'ended', exitCode: 1, what: 'Consulta', work: 'lookup' })
 ]
 
+const HOUR = 60 * MIN
+const usage: { lines: UsageLine[] } = { lines: [
+  { id: 'claude', name: 'Claude', agent: 'claude', windows: [{ kind: '5h', used: 4, resetsAt: Date.now() + 4 * HOUR }, { kind: 'week', used: 19, resetsAt: Date.now() + 100 * HOUR }] },
+  { id: 'codex', name: 'Codex', agent: 'codex', windows: [{ kind: '5h', used: 84, resetsAt: Date.now() + 2 * HOUR }, { kind: 'week', used: 97, resetsAt: Date.now() + 50 * HOUR }] },
+  { id: 'gemini', name: 'Gemini', agent: 'other', windows: [{ kind: '5h', used: 0 }, { kind: 'week', used: 25, resetsAt: Date.now() + 60 * HOUR }] }
+] }
+
 export default defineCheck({
+  usage: { locale: 'pt-BR', theme: 'dark', requests: { 'jobs.locale': { ok: true }, 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW }, 'usage.get': usage } },
+  usageEnglish: { locale: 'en-US', theme: 'light', requests: { 'jobs.locale': { ok: true }, 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW }, 'usage.get': usage } },
   lightEnglish: {
     locale: 'en-US',
     theme: 'light',

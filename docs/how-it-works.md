@@ -83,6 +83,35 @@ For Claude and Codex process jobs, the result recorded in the agent's local tran
 the exit code and failure reason when available. Codex rollouts are read from `CODEX_HOME` (or
 `~/.codex` by default). A recorded exit code from the job's own log takes precedence.
 
+## The queue
+
+`jobrun` (`longrun run`) decides by what the command used before (`src/cli/peaks.ts`):
+
+- It samples the memory held by the command and everything it started, and keeps the peak and duration of
+  the last five runs, by repository and command, in `~/.local/state/longrun/peaks.json`. A linked worktree
+  counts as its repository. A run that failed can raise the peak, never lower it.
+- A command whose peak stays under 700 MB never waits. A test, build or check nobody measured yet is
+  queued and runs alone once, to be measured. Any other unknown command runs at once and is measured too.
+- A queued command starts when its peak fits in the memory available, minus 3 GB kept for the desktop
+  (5 GB when swap is nearly full) and minus what the running ones are still expected to grow by
+  (`decide` in `src/cli/queue.ts`). At most one runs for every four cores.
+- Order is kept, except behind a command that waits for memory no queued command holds.
+- Each command is one file in `$XDG_RUNTIME_DIR/longrun`, written by its own process. There is no server:
+  it works with Orca closed, and a process that dies frees its place.
+- When the queue cannot be used, as in a read-only sandbox, the command runs at once. Without `/proc`
+  (macOS), queued commands run one at a time.
+
+`--wait <seconds>` (30 minutes by default) bounds the wait; then it exits 75 and nothing ran. `--alone`
+keeps every other queued command out, `--no-queue` skips the queue, and `--no-log` leaves the output alone.
+`LONGRUN_QUEUE=0` turns the queue off, and `LONGRUN_FLOOR_MB` changes what is kept free.
+
+The hook (`src/cli/hook.ts`) puts `jobrun --` before the heavy commands of a shell line and leaves the rest
+as written. A line it does not fully understand, such as one with a heredoc, is not touched, and an
+error in the hook lets the command run as asked. When a foreground Claude call will have to wait, the hook also
+extends its time limit by up to four minutes.
+
+A queued command has no log until it starts, so the panel lists it as running if it waits for long.
+
 ## Search, history and language
 
 Use **All conversations** to see recent jobs across agents, or **This conversation** to pick

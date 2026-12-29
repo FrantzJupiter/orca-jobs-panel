@@ -1,4 +1,6 @@
 import { assert, test } from 'orca/testing'
+import { resetTime } from './format'
+import { ringOf } from './panel'
 import { antigravityUsage, orcaCommand, orcaUsage, readUsage } from './usage'
 
 const orca = { ok: true, result: { rateLimits: {
@@ -36,4 +38,18 @@ test('one source that fails does not hide the other', async () => {
 test('never runs plain `orca` on Linux, where it is the screen reader', () => {
   assert.ok(orcaCommand('linux', () => true).endsWith('linux-orca-cli-shim/orca'))
   assert.equal(orcaCommand('linux', () => false), 'orca-ide')
+})
+
+test('a ring is never empty once something was used, and turns red with its text', () => {
+  assert.deepEqual([0, 1, 4, 5, 79, 80, 95, 100].map((used) => ringOf(used).slice(-7, -4)), ['000', '002', '004', '004', '078', '080', '096', '100'])
+})
+
+test('a reset is a time today, a weekday this week and a date after that', () => {
+  const now = new Date(2026, 11, 29, 12, 0).getTime()
+  const at = (...args: [number, number, number, number]) => new Date(2026, ...args).getTime()
+  assert.equal(resetTime(at(11, 29, 16, 50), now), '16:50')
+  assert.equal(resetTime(at(12, 3, 3, 0), now), 'dom 03:00')
+  assert.equal(resetTime(at(12, 3, 3, 0), now, 'en'), 'Sun 3 AM')
+  assert.equal(resetTime(at(12, 12, 3, 0), now), '12/01')
+  assert.equal(resetTime(now, now), '')
 })

@@ -33,7 +33,7 @@ import {
 } from 'orca'
 import { isMinor, WORK_LABEL } from './command'
 import { language, translate, type Message } from './locale'
-import { about, ago, clock, duration, when } from './format'
+import { about, ago, clock, duration, resetTime, when } from './format'
 import { conversationId, matchesStatus } from './history'
 import type { HistoryListing, HistoryQuery, Job, JobFilter, JobListing, JobStatus, Page, Step, UsageLine, UsageWindow } from './protocol'
 
@@ -1000,38 +1000,66 @@ const WINDOW: Record<UsageWindow['kind'], { short: Message; long: Message }> = {
   week: { short: '7d', long: 'Limite semanal' },
   month: { short: '30d', long: 'Limite mensal' }
 }
-/** From here a limit is close enough to say when it resets. */
+const WINDOWS = ['5h', 'week', 'month'] as const satisfies readonly UsageWindow['kind'][]
+/** Drawn by `npm run rings`, one for every 2%; amber from 80% and red from 95%, as the text beside it. */
+const RING_STEP = 2
 const NEAR_LIMIT = 80
+const FULL_LIMIT = 95
+const RING_PX = 18
+/** How the width is split: a weekly reset also names its day. */
+const SHARES = { name: 24, '5h': 33, week: 43, month: 43 } as const
 
-function resetText({ kind, resetsAt }: UsageWindow): string {
-  const label = t(WINDOW[kind].long)
-  if (resetsAt === undefined) return label
-  const day = resetsAt - Date.now() < 20 * 60 * 60_000 ? '' : `${new Date(resetsAt).toLocaleDateString(env.locale, { weekday: 'short', day: 'numeric' })} `
-  return t('{limit}: redefine {time}', { limit: label, time: `${day}${clockLocal(resetsAt)}` })
+/** The ring closest to `used` on its own side of each colour, and never empty once something was used. */
+export function ringOf(used: number): string {
+  const step = used > 0 && used < RING_STEP ? RING_STEP : Math.floor(used / RING_STEP) * RING_STEP
+  const shown = used >= FULL_LIMIT ? Math.max(step, FULL_LIMIT + 1) : step
+  return `assets/rings/${String(shown).padStart(3, '0')}.png`
 }
 
-function UsageRow({ line }: { line: UsageLine }) {
-  const { icon: agentIcon } = AGENTS[line.agent]
-  const icon = line.agent === 'codex' && env.theme.colorScheme === 'light' ? 'assets/codex-light.png' : agentIcon
-  const near = line.windows.filter(({ used }) => used >= NEAR_LIMIT)
+function UsageCell({ line, window }: { line: UsageLine; window: UsageWindow }) {
+  const { kind, used, resetsAt } = window
+  const reset = resetsAt === undefined ? '' : resetTime(resetsAt, Date.now(), env.locale)
+  const limit = `${line.name}, ${t(WINDOW[kind].long)}: ${used}%`
   return (
-    <Box gap="none">
-      <Row gap="sm">
-        <Box direction="row" gap="xs" width="28%" shrink={false}>
-          <Box width={14} height={14} shrink={false}><Image src={icon} alt="" size="full" /></Box>
-          <Text size="xs" weight="medium" truncate>{line.name}</Text>
-        </Box>
-        {line.windows.map(({ kind, used }) => (
-          <Box direction="row" gap="xs" width="50%" minWidth={0}>
-            <Text size="xs" muted>{t(WINDOW[kind].short)}</Text>
-            <Box grow minWidth={0}><Progress label={`${line.name}, ${t(WINDOW[kind].long)}`} labelHidden value={used} /></Box>
-            <Box width={28} shrink={false} align="end">
-              <Text size="xs" tone={used >= 95 ? 'danger' : used >= NEAR_LIMIT ? 'warning' : undefined}>{used}%</Text>
+    <Row gap="xs">
+      <Box width={RING_PX} height={RING_PX} shrink={false}>
+        <Image src={ringOf(used)} alt={reset ? t('{limit}, redefine {time}', { limit, time: reset }) : limit} size="full" />
+      </Box>
+      <Box shrink={false}>
+        <Text size="xs" weight="medium" tone={used >= FULL_LIMIT ? 'danger' : used >= NEAR_LIMIT ? 'warning' : undefined}>{used}%</Text>
+      </Box>
+      {reset ? <Text size="xs" muted truncate>{reset}</Text> : null}
+    </Row>
+  )
+}
+
+/** One line for each agent and one column for each kind of limit: how much is spent and when it resets. */
+function UsageTable({ lines }: { lines: UsageLine[] }) {
+  const kinds = WINDOWS.filter((kind) => lines.some(({ windows }) => windows.some((window) => window.kind === kind)))
+  const whole = kinds.reduce<number>((sum, kind) => sum + SHARES[kind], SHARES.name)
+  const share = (column: keyof typeof SHARES) => `${Math.floor((SHARES[column] / whole) * 100)}%` as const
+  return (
+    <Box gap="xs">
+      <Box direction="row" gap="xs">
+        <Box width={share('name')} />
+        {kinds.map((kind) => <Box width={share(kind)} minWidth={0}><Text size="xs" muted>{t(WINDOW[kind].short)}</Text></Box>)}
+      </Box>
+      {lines.map((line) => {
+        const { icon: agentIcon } = AGENTS[line.agent]
+        const icon = line.agent === 'codex' && env.theme.colorScheme === 'light' ? 'assets/codex-light.png' : agentIcon
+        return (
+          <Box direction="row" align="center" gap="xs">
+            <Box direction="row" align="center" gap="xs" width={share('name')} minWidth={0}>
+              <Box width={14} height={14} shrink={false}><Image src={icon} alt="" size="full" /></Box>
+              <Text size="xs" weight="medium" truncate>{line.name}</Text>
             </Box>
+            {kinds.map((kind) => {
+              const window = line.windows.find((item) => item.kind === kind)
+              return <Box width={share(kind)} minWidth={0}>{window ? <UsageCell line={line} window={window} /> : null}</Box>
+            })}
           </Box>
-        ))}
-      </Row>
-      {near.map((window) => <Text size="xs" muted truncate>{resetText(window)}</Text>)}
+        )
+      })}
     </Box>
   )
 }
@@ -1052,7 +1080,7 @@ function Usage() {
       </Row>
       {!shown ? null : lines === null ? <Skeleton shape="text" lines={2} label={t('Lendo o uso')} />
         : lines.length === 0 ? <Text size="xs" muted>{t('Nenhum plano pôde ser lido.')}</Text>
-          : lines.map((line) => <UsageRow line={line} />)}
+          : <UsageTable lines={lines} />}
     </Box>
   )
 }

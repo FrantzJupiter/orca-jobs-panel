@@ -57,3 +57,17 @@ export function ago(at: number, now: number, locale = 'pt-BR'): string {
   if (minutes < 6 * 60) return translate(locale, 'há {time}', { time: `${Math.floor(minutes / 60)} h` })
   return when(at, now, locale)
 }
+
+const SOON_MS = 20 * 60 * 60_000
+/** From here a weekday could be read as the one that comes first. */
+const FAR_MS = 6.5 * 24 * 60 * 60_000
+
+/** 16:50 · dom 03:00 · 12/01: when a limit resets, in the space of a table cell. */
+export function resetTime(at: number, now: number, locale = 'pt-BR'): string {
+  if (at <= now) return ''
+  if (at - now > FAR_MS) return dates[language(locale)].format(at)
+  const time = clock(at, locale).replace(/:00(?= [AP]M)/, '')
+  if (at - now < SOON_MS) return time
+  const day = new Date(at).toLocaleDateString(language(locale) === 'en' ? 'en' : 'pt-BR', { weekday: 'short' }).replace('.', '')
+  return `${day} ${time}`
+}
