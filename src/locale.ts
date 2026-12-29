@@ -126,7 +126,6 @@ const EN = {
   'mediana de {count} rodadas anteriores': 'median of {count} previous runs',
   'Sem previsão': 'No estimate',
   'Passou do previsto': 'Over estimate',
-  'Faltam {time}': '{time} left',
   'Em andamento, sem previsão': 'Running, no estimate',
   'Testes': 'Tests',
   Verificação: 'Check',
