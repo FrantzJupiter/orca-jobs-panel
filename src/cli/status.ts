@@ -53,10 +53,11 @@ export function adviceFor(status: Omit<Status, 'advice'>, now = Date.now()): str
   for (const { name, windows } of status.limits) {
     for (const { kind, used, resetsAt: at } of windows) {
       if (used < NEAR) continue
+      const left = 100 - used
       const until = at ? ` until ${resetsAt(at, now)}` : ''
       advice.push(used >= FULL
-        ? `${name}'s ${LIMIT[kind]} limit is almost spent (${used}%): finish and save what is open, start nothing long${until}.`
-        : `${name}'s ${LIMIT[kind]} limit is at ${used}%: no subagents or broad reads${until}.`)
+        ? `${name}'s ${LIMIT[kind]} limit is almost spent (${left}% left): finish and save what is open, start nothing long${until}.`
+        : `${name}'s ${LIMIT[kind]} limit has ${left}% left: no subagents or broad reads${until}.`)
     }
   }
   if (status.memory && status.memory.usableMb < LOW_MB) advice.push('Little memory left: run one heavy command at a time, through `jobrun`.')
@@ -86,7 +87,7 @@ export function statusText({ memory, cpu, queue, limits: lines, advice }: Status
   out.push(queue.running.length + queue.waiting.length === 0 ? 'Queue: empty' : `Queue: ${queue.running.length} running, ${queue.waiting.length} waiting`)
   for (const ticket of queue.running) out.push(`  running ${describeTicket(ticket, now)}, ${gb(ticket.currentMb)}`)
   for (const ticket of queue.waiting) out.push(`  waiting ${describeTicket(ticket, now)}${ticket.needMb === null ? '' : `, needs ${gb(ticket.needMb)}`}, for ${duration(now - ticket.order)}`)
-  for (const { name, windows } of lines) out.push(`${name}: ${windows.map(({ kind, used, resetsAt: at }) => `${LIMIT[kind]} ${used}%${at ? ` (resets ${resetsAt(at, now)})` : ''}`).join(', ')}`)
+  for (const { name, windows } of lines) out.push(`${name}: ${windows.map(({ kind, used, resetsAt: at }) => `${LIMIT[kind]} ${100 - used}% left${at ? ` (resets ${resetsAt(at, now)})` : ''}`).join(', ')}`)
   for (const line of advice) out.push(`! ${line}`)
   return out.join('\n')
 }

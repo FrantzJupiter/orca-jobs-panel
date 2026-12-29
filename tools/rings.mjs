@@ -1,4 +1,4 @@
-// Draws assets/rings/000.png … 100.png, the usage rings of the panel: Orca's panels take images only
+// Draws assets/rings/000.png … 100.png, the rings of what is left of each usage limit: Orca's panels take images only
 // as PNG, JPEG or WebP files of the plugin. The colours read on both themes. Run with `npm run rings`.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { crc32, deflateSync } from 'node:zlib'
@@ -9,7 +9,7 @@ const RADIUS = 34
 const HALF_STROKE = 4.5
 const STEP = 2
 const TRACK = [128, 136, 150, 0.28]
-const colour = (used) => (used >= 95 ? [229, 72, 77, 1] : used >= 80 ? [221, 141, 36, 1] : [84, 137, 245, 1])
+const colour = (left) => (left <= 5 ? [229, 72, 77, 1] : left <= 20 ? [221, 141, 36, 1] : [84, 137, 245, 1])
 
 function chunk(type, data) {
   const body = Buffer.concat([Buffer.from(type), data])
@@ -20,8 +20,8 @@ function chunk(type, data) {
   return out
 }
 
-function ring(used) {
-  const angle = (used / 100) * 2 * Math.PI
+function ring(left) {
+  const angle = (left / 100) * 2 * Math.PI
   const rows = Buffer.alloc(SIZE * (SIZE * 4 + 1))
   const cap = (x, y, at) => Math.hypot(x - Math.sin(at) * RADIUS, y + Math.cos(at) * RADIUS) <= HALF_STROKE
   for (let py = 0; py < SIZE; py++) {
@@ -32,8 +32,8 @@ function ring(used) {
         const y = py + (Math.floor(s / SAMPLES) + 0.5) / SAMPLES - SIZE / 2
         const on = Math.abs(Math.hypot(x, y) - RADIUS) <= HALF_STROKE
         const turn = (Math.atan2(x, -y) + 2 * Math.PI) % (2 * Math.PI)
-        const filled = used > 0 && ((on && turn <= angle) || cap(x, y, 0) || cap(x, y, angle))
-        const paint = filled ? colour(used) : on ? TRACK : undefined
+        const filled = left > 0 && ((on && turn <= angle) || cap(x, y, 0) || cap(x, y, angle))
+        const paint = filled ? colour(left) : on ? TRACK : undefined
         if (!paint) continue
         for (let c = 0; c < 3; c++) sum[c] += paint[c] * paint[3]
         sum[3] += paint[3]
@@ -52,4 +52,4 @@ function ring(used) {
 
 const dir = new URL('../assets/rings/', import.meta.url)
 mkdirSync(dir, { recursive: true })
-for (let used = 0; used <= 100; used += STEP) writeFileSync(new URL(`${String(used).padStart(3, '0')}.png`, dir), ring(used))
+for (let left = 0; left <= 100; left += STEP) writeFileSync(new URL(`${String(left).padStart(3, '0')}.png`, dir), ring(left))

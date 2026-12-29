@@ -1152,39 +1152,43 @@ const WINDOW: Record<UsageWindow['kind'], { short: Message; long: Message }> = {
   month: { short: '30d', long: 'Limite mensal' }
 }
 const WINDOWS = ['5h', 'week', 'month'] as const satisfies readonly UsageWindow['kind'][]
-/** Drawn by `npm run rings`, one for every 2%; amber from 80% and red from 95%, as the text beside it. */
+/** Drawn by `npm run rings`, one for every 2%; amber and red as the text beside it. */
 const RING_STEP = 2
-const NEAR_LIMIT = 80
-const FULL_LIMIT = 95
+/** What is left of a limit, in percent, when it is amber and when it is red. */
+const LOW_LEFT = 20
+const EMPTY_LEFT = 5
 const RING_PX = 20
 /** How the width is split: a weekly reset also names its day. */
 const SHARES = { name: 24, '5h': 33, week: 43, month: 43 } as const
 
-/** The ring closest to `used` on its own side of each colour, and never empty once something was used. */
-export function ringOf(used: number): string {
-  const step = used > 0 && used < RING_STEP ? RING_STEP : Math.floor(used / RING_STEP) * RING_STEP
-  const shown = used >= FULL_LIMIT ? Math.max(step, FULL_LIMIT + 1) : step
+/** The ring for what is left: rounded up, so never empty while something remains nor in a worse colour than
+ *  its text, and never whole once something was used. */
+export function ringOf(left: number): string {
+  const step = Math.min(Math.ceil(left / RING_STEP) * RING_STEP, left < 100 ? 100 - RING_STEP : 100)
+  const shown = left <= EMPTY_LEFT ? Math.min(step, EMPTY_LEFT - 1) : step
   return `assets/rings/${String(shown).padStart(3, '0')}.png`
 }
 
 function UsageCell({ line, window }: { line: UsageLine; window: UsageWindow }) {
   const { kind, used, resetsAt } = window
   const reset = resetsAt === undefined ? '' : resetTime(resetsAt, Date.now(), env.locale)
-  const limit = `${line.name}, ${t(WINDOW[kind].long)}: ${used}%`
+  // What is left is what one plans by.
+  const left = 100 - used
+  const limit = `${line.name}, ${t(WINDOW[kind].long)}: ${t('resta {left}%', { left })}`
   return (
     <Row gap="xs">
       <Box width={RING_PX} height={RING_PX} shrink={false}>
-        <Image src={ringOf(used)} alt={reset ? t('{limit}, redefine {time}', { limit, time: reset }) : limit} size="full" />
+        <Image src={ringOf(left)} alt={reset ? t('{limit}, redefine {time}', { limit, time: reset }) : limit} size="full" />
       </Box>
       <Box shrink={false}>
-        <Text size="xs" weight="medium" tone={used >= FULL_LIMIT ? 'danger' : used >= NEAR_LIMIT ? 'warning' : undefined}>{used}%</Text>
+        <Text size="xs" weight="medium" tone={left <= EMPTY_LEFT ? 'danger' : left <= LOW_LEFT ? 'warning' : undefined}>{left}%</Text>
       </Box>
       {reset ? <Text size="xs" muted truncate>{reset}</Text> : null}
     </Row>
   )
 }
 
-/** One line for each agent and one column for each kind of limit: how much is spent and when it resets. */
+/** One line for each agent and one column for each kind of limit: how much is left and when it resets. */
 function UsageTable({ lines }: { lines: UsageLine[] }) {
   const kinds = WINDOWS.filter((kind) => lines.some(({ windows }) => windows.some((window) => window.kind === kind)))
   const whole = kinds.reduce<number>((sum, kind) => sum + SHARES[kind], SHARES.name)
@@ -1226,7 +1230,7 @@ function Usage() {
   return (
     <Box gap="xs">
       <Row justify="between" gap="sm">
-        <Text size="xs" muted weight="semibold">{t('Uso dos agentes').toLocaleUpperCase(env.locale)}</Text>
+        <Text size="xs" muted weight="semibold">{t('Limite restante').toLocaleUpperCase(env.locale)}</Text>
         <IconButton icon={shown ? 'collapse' : 'expand'} label={label} tooltip={label} size="xs" onPress={change} />
       </Row>
       {!shown ? null : lines === null ? <Skeleton shape="text" lines={2} label={t('Lendo o uso')} />

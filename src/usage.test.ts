@@ -40,8 +40,8 @@ test('never runs plain `orca` on Linux, where it is the screen reader', () => {
   assert.equal(orcaCommand('linux', () => false), 'orca-ide')
 })
 
-test('a ring is never empty once something was used, and turns red with its text', () => {
-  assert.deepEqual([0, 1, 4, 5, 79, 80, 95, 100].map((used) => ringOf(used).slice(-7, -4)), ['000', '002', '004', '004', '078', '080', '096', '100'])
+test('a ring shows what is left: never empty while something remains, and coloured as its text', () => {
+  assert.deepEqual([0, 1, 5, 6, 19, 20, 21, 99, 100].map((left) => ringOf(left).slice(-7, -4)), ['000', '002', '004', '006', '020', '020', '022', '098', '100'])
 })
 
 test('a reset is a time today, a weekday this week and a date after that', () => {

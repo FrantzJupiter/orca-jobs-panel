@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The usage section and `longrun status` show what is left of each limit, not what is spent. Rings empty as a
+  limit runs out, and turn amber with 20% left and red with 5%.
+
 ## 0.12.0 - 2026-12-29
 
 - **Works from the first minute.** The panel opens with what Claude and Codex ran in the last 24 hours, instead

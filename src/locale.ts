@@ -5,7 +5,7 @@ export function language(locale: string): 'pt' | 'en' {
 
 const EN = {
   'Atividade dos agentes': 'Agent activity',
-  'Uso dos agentes': 'Agent usage',
+  'Limite restante': 'Limit left',
   'Esconder o uso': 'Hide usage',
   'Mostrar o uso': 'Show usage',
   'Lendo o uso': 'Reading usage',
@@ -18,6 +18,7 @@ const EN = {
   'Limite semanal': 'Weekly limit',
   'Limite mensal': 'Monthly limit',
   '{limit}, redefine {time}': '{limit}, resets {time}',
+  'resta {left}%': '{left}% left',
   Atualizar: 'Refresh',
   'Atualizar (lido às {time})': 'Refresh (last read at {time})',
   'Buscar no histórico': 'Search history',

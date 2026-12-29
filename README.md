@@ -2,7 +2,7 @@
 
 A sidebar for [Orca](https://github.com/stablyai/orca) that tracks the background jobs and long commands
 your agents run: what is running, how far it got, how long it usually takes, and why it failed. Above
-them, how much of each agent's usage limits is spent.
+them, how much is left of each agent's usage limits.
 
 [![Release](https://img.shields.io/github/v/release/FrantzJupiter/orca-jobs-panel)](https://github.com/FrantzJupiter/orca-jobs-panel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -20,7 +20,7 @@ them, how much of each agent's usage limits is spent.
   plans Orca reads, in one compact line each. Hide it with one press.
 - **Search across the whole history**, by name, command, project, agent or failure.
 - **A queue for heavy commands**, so several agents do not exhaust the machine's memory together.
-- **Each agent's limits**, with how much is spent and when they reset.
+- **Each agent's limits**, with how much is left and when they reset.
 - **Status bar and notifications** that work with the panel closed.
 - **Portuguese and English**, following Orca's language.
 
