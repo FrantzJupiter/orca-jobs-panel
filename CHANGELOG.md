@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 - 2026-12-29
 
 - **A memory ceiling for each queued command**, off by default and turned on with `longrun cap on` (Linux with
   systemd). It moves with the memory that is free; a command that would take what the machine needs is ended
