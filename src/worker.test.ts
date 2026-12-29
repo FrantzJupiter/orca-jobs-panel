@@ -845,6 +845,28 @@ test('the commands of one agent call are one job, with a step for each', () => {
   assert.equal(going?.exitCode, undefined)
 })
 
+test('the log of a command that ended is read once, until it or its record changes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jobs-settled-'))
+  const path = join(dir, 'one.log')
+  const at = new Date(old)
+  const write = (text: string, exitCode: number, when = at) => {
+    writeFileSync(path, text)
+    writeFileSync(`${path}.meta.json`, JSON.stringify({ command: 'bun test', pid: 999_999_999, exitCode }))
+    utimesSync(path, when, when)
+    utimesSync(`${path}.meta.json`, when, when)
+  }
+  const read = () => listJobs([dir], { limit: 1 })[0]
+  write('first\n', 0)
+  const first = read()
+  assert.deepEqual([first?.lastLine, first?.status], ['first', 'passed'])
+  if (first) first.status = 'idle'
+  // Same size and times, so not opened again; and what the list did to its copy stays there.
+  write('other\n', 0)
+  assert.deepEqual([read()?.lastLine, read()?.status], ['first', 'passed'])
+  write('other\n', 1, new Date(old + 1000))
+  assert.deepEqual([read()?.lastLine, read()?.status], ['other', 'failed'])
+})
+
 test('a job with a waiting place in the queue says what it waits for', () => {
   const job = { path: 'a', status: 'running', pid: 10 } as Job
   const ticket = (pid: number, state: 'running' | 'waiting', command: string) => ({ pid, state, command, order: 5, cwd: '/', needMb: 1, alone: false, currentMb: 0, expectedMs: 60_000, runningSince: 1000 })

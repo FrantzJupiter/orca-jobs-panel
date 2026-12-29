@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.9 - 2026-12-29
+
+- Following a running job takes about a fifth of the processor time it did with hundreds of finished logs: the log
+  of a command that ended is read once, and again only if it changes.
+
 ## 0.13.8 - 2026-12-29
 
 - A script Claude runs by its path alone (`tools/suite.sh`) has its name and description too.

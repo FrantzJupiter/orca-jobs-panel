@@ -470,6 +470,27 @@ export function readJob(path: string, now = Date.now()): Job {
   return job
 }
 
+interface ReadLog {
+  job: Job
+  /** The run folder it names (`Logs: …/ci-local-…`), when it is that run's console. */
+  folder?: string
+}
+/** The logs of commands that ended, as read, with the state of the files they were read from. */
+const settled = new Map<string, ReadLog & { state: string }>()
+
+/** A log for the list. Hundreds of them ended long ago: one is read again only if it or its record changed. */
+function readLog(path: string, stat: { mtimeMs: number; size: number }, now: number): ReadLog {
+  const meta = statSync(`${path}.${META}`, { throwIfNoEntry: false })
+  const state = `${stat.mtimeMs} ${stat.size} ${meta?.mtimeMs}`
+  const known = settled.get(path)
+  // A copy, since the list names, joins and groups the jobs it is given.
+  if (known?.state === state) return { job: structuredClone(known.job), folder: known.folder }
+  const job = readJob(path, now)
+  const folder = LOGS_LINE.exec(tailOf(path))?.[1]?.trim()
+  if (job.exitCode !== undefined) settled.set(path, { job: structuredClone(job), folder, state })
+  return { job, folder }
+}
+
 function readFileJob(path: string, stat: { birthtimeMs: number; mtimeMs: number; size: number }, text: string, all: string[], now: number): Job {
   return {
     path,
@@ -730,7 +751,7 @@ function joinCalls(jobs: Job[], now: number): Job[] {
 export function listJobs(dirs: string[], options: ListOptions): Job[] {
   const now = options.now ?? Date.now()
   const ignore = options.ignore ?? (() => false)
-  const files: Job[] = []
+  const logs: ReadLog[] = []
   const runDirs: string[] = []
   for (const dir of dirs) {
     let names: string[]
@@ -744,7 +765,7 @@ export function listJobs(dirs: string[], options: ListOptions): Job[] {
       try {
         const path = join(dir, name)
         const stat = lstatSync(path)
-        if (stat.isFile() && LOG.test(name)) files.push(readJob(path, now))
+        if (stat.isFile() && LOG.test(name)) logs.push(readLog(path, stat, now))
         else if (stat.isDirectory()) runDirs.push(path)
       } catch {
         // Removed between the listing and the read.
@@ -754,10 +775,10 @@ export function listJobs(dirs: string[], options: ListOptions): Job[] {
 
   // A log that names a run folder (`Logs: …/ci-local-…`) is that run's console: it becomes the
   // run's summary and is not listed twice.
+  const files = logs.map(({ job }) => job)
   const consoles = new Map<string, Job>()
-  for (const job of files) {
-    const named = LOGS_LINE.exec(tailOf(job.path, TAIL_BYTES))?.[1]?.trim()
-    const target = named && realOrSelf(named)
+  for (const { job, folder } of logs) {
+    const target = folder && realOrSelf(folder)
     if (target && runDirs.includes(target)) consoles.set(target, job)
   }
   const runs: Job[] = []
