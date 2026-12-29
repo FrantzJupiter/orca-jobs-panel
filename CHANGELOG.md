@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Pressing a task's name only opens and closes its jobs again, without lighting them up.
+
 ## 0.12.3 - 2026-12-29
 
 - Every running job has the thin bar. Without an estimate its fill is a quiet grey, and no longer stops at the

@@ -68,8 +68,6 @@ const heights = atom<Record<string, number>>({})
 const slide = atom(0)
 /** The `animations` setting: off, everything changes at once. */
 const animated = atom(true)
-/** The task whose jobs are lit, by a press on its name: Orca tells a panel nothing of the pointer. */
-const lit = atom('')
 /** The filled stretch of the bar of a job without an estimate, in percent of it. */
 const sweep = atom({ from: 0, to: 0 })
 
@@ -751,9 +749,9 @@ function SideBar({ tones }: { tones: (Tone | undefined)[] }) {
   )
 }
 
-function JobFrame({ tones, active, highlighted, children }: { tones: (Tone | undefined)[]; active: boolean; highlighted?: boolean; children: OrcaNode }) {
+function JobFrame({ tones, active, children }: { tones: (Tone | undefined)[]; active: boolean; children: OrcaNode }) {
   return (
-    <Box direction="row" align="stretch" gap="xs" background={highlighted ? 'muted' : active ? 'card' : undefined} radius="md">
+    <Box direction="row" align="stretch" gap="xs" background={active ? 'card' : undefined} radius="md">
       <SideBar tones={tones} />
       <Box gap="xs" grow minWidth={0}>{children}</Box>
     </Box>
@@ -877,7 +875,7 @@ function RunningCard({ job, now, compact = false }: { job: Job; now: number; com
   const tooltip = [title(job), job.session?.title, job.estimate?.basis, alert || job.lastLine].filter(Boolean).join(' · ')
   const since = <Text size="xs" muted>{waiting ? `${t('Em espera')} · ` : `${t('Iniciou')} `}<RelativeTime at={job.startedAt} /></Text>
   return (
-    <JobFrame tones={jobTones(job, now)} active highlighted={isLit(job)}>
+    <JobFrame tones={jobTones(job, now)} active>
       <Row gap="xs">
         <Box grow minWidth={0}>
           <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
@@ -941,7 +939,7 @@ function JobRow({ job, now }: { job: Job; now: number }) {
   ].filter(Boolean).join(' · ')
 
   return (
-    <JobFrame tones={jobTones(job, now)} active={isOpen || justEnded(job)} highlighted={isLit(job)}>
+    <JobFrame tones={jobTones(job, now)} active={isOpen || justEnded(job)}>
       <Row gap="xs">
         <Box grow minWidth={0}>
           <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
@@ -1008,8 +1006,6 @@ function conversations(list: Job[]): Group[] {
   return [...groups.values()].sort((a, b) => active(b) - active(a) || newest(b) - newest(a))
 }
 
-const isLit = (job: Job) => read(lit) !== '' && read(lit) === (conversationId(job.session) ?? 'none')
-
 /** A task's jobs, a little to the right of its name: the name is a heading, and the cards belong to it. */
 function Indented({ children }: { children: OrcaNode }) {
   return (
@@ -1040,10 +1036,6 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
   const isNamed = read(named).includes(group.id)
   const agentJob = list.find((job) => job.session?.agent)
   const toggleJobs = () => onFrame(() => toggleConversation(group.id, additionalCount))
-  const pressName = () => onFrame(() => {
-    set(lit, read(lit) === group.id ? '' : group.id)
-    if (additionalCount > 0) toggleConversation(group.id, additionalCount)
-  })
   const shownCount = read(revealed)[group.id] ?? (isExpanded ? additionalCount : 0)
   return (
     <Box gap="xs">
@@ -1069,7 +1061,7 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
           </Box>
         </Box>
         <Surface>
-          <Pressable label={group.title} onPress={pressName}>
+          <Pressable label={group.title} onPress={additionalCount > 0 ? toggleJobs : undefined}>
             <Box gap="none">
               <Text weight="semibold" truncate={!isNamed}>{group.title}</Text>
               {agentJob ? (
