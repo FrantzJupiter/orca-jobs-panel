@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Every running job has the thin bar. Without an estimate its fill is a quiet grey, and no longer stops at the
+  start of each lap.
+- A server has no bar going round, since it is not expected to end.
+
 ## 0.12.2 - 2026-12-29
 
 - The bar of a job without an estimate is half as thick, and fills and empties at the same pace.

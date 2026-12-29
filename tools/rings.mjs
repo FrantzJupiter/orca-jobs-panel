@@ -52,4 +52,14 @@ function ring(left) {
 
 const dir = new URL('../assets/rings/', import.meta.url)
 mkdirSync(dir, { recursive: true })
+/** The fill of the bar of a job without an estimate: one grey pixel, which the panel stretches and cuts. */
+function pixel([r, g, b]) {
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(1, 0)
+  header.writeUInt32BE(1, 4)
+  header.set([8, 6, 0, 0, 0], 8)
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.from([0, r, g, b, 255]))), chunk('IEND', Buffer.alloc(0))])
+}
+
+writeFileSync(new URL('../bar.png', dir), pixel(TRACK))
 for (let left = 0; left <= 100; left += STEP) writeFileSync(new URL(`${String(left).padStart(3, '0')}.png`, dir), ring(left))

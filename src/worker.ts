@@ -110,14 +110,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
   const dirs = async () => expandDirs(await setting('dirs'), await workspaces())
   let watching = ''
-  let beats: Promise<{ ok: true }> | undefined
-  /** Reading the jobs holds this process for a moment, so what nobody asked for waits until no animation plays. */
-  const atRest = () => beats ?? Promise.resolve()
   const changed = () => {
     if (pending) return
     pending = setTimeout(() => {
       pending = undefined
-      void atRest().then(() => orca.panels.post('jobs.changed', { at: Date.now() }))
+      orca.panels.post('jobs.changed', { at: Date.now() })
     }, 1000)
   }
   const filesChanged = () => {
@@ -205,8 +202,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     quiet += TICK_MS
     if (running || quiet >= RUNNING_WINDOW_MS / 3) {
       quiet = 0
-      void atRest()
-        .then(read)
+      void read()
         .then(changed)
         .catch(() => undefined)
     }
@@ -419,6 +415,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('jobs.pause', ({ ms }) => new Promise((resolve) => {
     setTimeout(() => resolve({ ok: true }), Math.max(0, Math.min(PAUSE_MAX_MS, ms)))
   }))
+  let beats: Promise<{ ok: true }> | undefined
   // Every open panel hears each beat, so one that asks midway joins what is playing.
   orca.panels.handle('jobs.beats', ({ at }) => {
     beats ??= (async () => {

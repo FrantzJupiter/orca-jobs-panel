@@ -16,7 +16,6 @@ import {
   List,
   ListItem,
   plugin,
-  Progress,
   read,
   RelativeTime,
   Row,
@@ -214,13 +213,14 @@ function holdSweep(ms = 2 * FRAME_MS): void {
 }
 
 function sweeping(): boolean {
-  return read(animated) && isVisible() && (read(listing)?.answer.jobs.some((job) => job.status === 'running' && progressOf(job).percent === undefined) ?? false)
+  return read(animated) && isVisible() && (read(listing)?.answer.jobs.some((job) => job.status === 'running' && goesRound(job)) ?? false)
 }
 
 /** Draws one moment of the lap, unless another render is about to be or just was: the next one makes up for it. */
 function sweepTo(step: number): void {
   const moment = LAP[step]
-  if (!moment || performance.now() < heldUntil) return
+  // Two renders less than a frame apart leave the second waiting on a timer, which here fires once a second.
+  if (!moment || performance.now() < heldUntil || performance.now() - sweptAt < 2 * FRAME_MS) return
   const change = () => {
     set(sweep, moment)
     sweptAt = performance.now()
@@ -796,6 +796,11 @@ function progressOf({ estimate, steps }: Job) {
   return { observed, hasPlan, estimated, percent: estimated ?? (hasPlan ? Math.round(observed.length / steps.length * 100) : undefined) }
 }
 
+/** Whether a running job's bar goes round: nothing says how far it is, and it is expected to end. A server is not. */
+function goesRound(job: Job): boolean {
+  return job.work !== 'server' && progressOf(job).percent === undefined
+}
+
 /** A stretch of the thin bar, 4 px high. Orca paints a box's full colour only on its 1 px border, so a solid line
  *  is a box 2 px high, and this is two of them. */
 function Stretch({ tone }: { tone?: Tone }) {
@@ -803,17 +808,33 @@ function Stretch({ tone }: { tone?: Tone }) {
   return <Box>{line}{line}</Box>
 }
 
-/** The bar of a job with no end in sight goes round. It is drawn here, since Orca's is 8 px high and cannot empty
- *  from the left. */
-function EndlessProgress() {
-  const { from, to } = read(animated) ? read(sweep) : { from: 0, to: 0 }
+/** The grey of the bar without an estimate, which Orca has no tone for: a picture of it, cut to the bar's height. */
+function Grey() {
   return (
-    <Box direction="row" gap="none" paddingY="xs">
-      {from > 0 ? <Box width={`${from}%`} shrink={false}><Stretch /></Box> : null}
-      {to > from ? <Box width={`${to - from}%`} shrink={false}><Stretch tone="accent" /></Box> : null}
-      <Box grow minWidth={0}><Stretch /></Box>
+    <Box direction="row" align="stretch" height={4}>
+      <Image src="assets/bar.png" alt="" size="full" fit="cover" rounded />
     </Box>
   )
+}
+
+/** The bar of a running job, filled from `from` to `to` percent. It is drawn here, since Orca's is 8 px high and
+ *  cannot empty from the left. */
+function Bar({ from = 0, to, grey = false }: { from?: number; to: number; grey?: boolean }) {
+  // The three stretches are always there, so the picture is not read again each time the fill comes back. An empty
+  // one draws nothing, as its border alone would show as a dot.
+  return (
+    <Box direction="row" gap="none" paddingY="xs">
+      <Box width={`${from}%`} shrink={false}>{from > 0 ? <Stretch /> : null}</Box>
+      <Box width={`${to - from}%`} shrink={false}>{grey ? <Grey /> : to > from ? <Stretch tone="accent" /> : null}</Box>
+      <Box grow minWidth={0}>{to < 100 ? <Stretch /> : null}</Box>
+    </Box>
+  )
+}
+
+/** The bar of a job with no end in sight goes round: it fills from the left, then empties from the left. */
+function EndlessProgress({ moving }: { moving: boolean }) {
+  const { from, to } = moving && read(animated) ? read(sweep) : { from: 0, to: 0 }
+  return <Bar from={from} to={to} grey />
 }
 
 function RunningProgress({ job, now }: { job: Job; now: number }) {
@@ -831,12 +852,12 @@ function RunningProgress({ job, now }: { job: Job; now: number }) {
     <Box background="muted" radius="sm" padding="xs" gap="xs">
       <Row justify="between" gap="xs">
         <Row gap="xs">
-          {percent === undefined && !read(animated) ? <Spinner label={t('Em andamento, sem previsão')} labelHidden /> : null}
+          {goesRound(job) && !read(animated) ? <Spinner label={t('Em andamento, sem previsão')} labelHidden /> : null}
           <Text size="xs" weight="semibold">{status}</Text>
         </Row>
         {remaining ? <Text size="xs" muted={!estimate?.overdue} tone={estimate?.overdue ? 'warning' : undefined}>{remaining}</Text> : null}
       </Row>
-      {percent === undefined ? <EndlessProgress /> : <Progress label={status} labelHidden value={percent} />}
+      {percent === undefined ? <EndlessProgress moving={goesRound(job)} /> : <Bar to={percent} />}
       {shown.map((step) => <StepRow step={step} now={now} />)}
       {job.lastLine && job.lastLine !== current?.name ? <Text size="xs" muted truncate>{job.lastLine}</Text> : null}
     </Box>

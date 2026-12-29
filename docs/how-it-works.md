@@ -68,7 +68,8 @@ its command, project, exit code, steps and output.
   commands such as `bun run build` inside `tauri build` are grouped into the outer job. The
   scripts it runs are its steps: the innermost ones running at each read, done when they are gone.
   The bar and the time left come from earlier runs of the same command; the first run has no
-  total, so the bar fills and empties from the left until it ends (it stays empty with animations off).
+  total, so a grey fill goes across the bar until it ends (the bar stays empty with animations off, and for a server,
+  which is not expected to end).
 - **Any command an agent runs for long** (`agentSeconds`, 20 s by default, `0` turns it off) is a
   job too when it has a discoverable local shell, named by the command it was asked to run
   (read from Claude's `eval '…'` or Codex's `-lc`, without the `cd`, `source`, `VAR=` and
