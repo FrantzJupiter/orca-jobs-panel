@@ -1,5 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { askCap, capAsked, capWorks } from './cap'
+import { readEntries, reportText } from './journal'
 import { hook } from './hook'
 import { hooks } from './install'
 import { run, type RunOptions } from './run'
@@ -11,6 +13,10 @@ const USAGE = `usage:
       --alone keeps everything else in the queue out while it runs
   longrun status [--json]
       free memory, the queue, and how much of each agent's plan is left
+  longrun cap [on|off]
+      a memory ceiling on each queued command, so one that grows too much ends alone (Linux with systemd)
+  longrun report
+      what the queue did in the last 7 days: waits, estimates that fell short, commands the ceiling ended
   longrun hooks install|uninstall|status [claude|codex]
       sends the agents' heavy commands through the queue on their own`
 
@@ -54,6 +60,16 @@ export async function main([name, ...args]: string[]): Promise<void> {
   } else if (name === 'status') {
     const status = await readStatus()
     console.log(args.includes('--json') ? JSON.stringify(status, null, 2) : statusText(status))
+  } else if (name === 'report') console.log(reportText(readEntries(Date.now() - 7 * 24 * 60 * 60_000)))
+  else if (name === 'cap' && [undefined, 'on', 'off'].includes(args[0])) {
+    const works = args[0] === 'off' || capWorks()
+    if (args[0] === 'on' && !works) {
+      console.error('longrun: this machine cannot keep a memory ceiling (it takes Linux with systemd and a user session)')
+      process.exitCode = 1
+    } else {
+      if (args[0]) askCap(args[0] === 'on')
+      console.log(`Memory ceiling: ${capAsked() ? works ? 'on' : 'asked for, but not possible here' : 'off'}`)
+    }
   } else if (name === 'hook') await hook(args[0])
   else if (name === 'hooks') process.exitCode = hooks(args[0], args[1], dirname(realpathSync(process.argv[1] ?? '')))
   else {

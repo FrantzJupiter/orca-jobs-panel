@@ -18,7 +18,9 @@ export interface Ticket {
   who?: string
   /** Null until measured. */
   needMb: number | null
-  /** Runs with nothing else from the queue: asked for, or nobody measured it yet. */
+  /** What is set aside for it now: it follows a command that outgrows what was expected. */
+  reservedMb?: number
+  /** Runs with nothing else from the queue: asked for, or nobody measured it and no ceiling holds it. */
   alone: boolean
   expectedMs?: number
   state: 'waiting' | 'running'
@@ -31,16 +33,23 @@ export interface Ticket {
 export type Reason = 'ahead' | 'alone' | 'cpu' | 'memory' | 'pressure'
 export type Decision = { go: true } | { go: false; reason: Reason; needMb: number; usableMb?: number }
 
-/** What a command nobody measured must find free, besides having the queue to itself. */
-const UNKNOWN_MB = 2048
+/** What a command nobody measured must find free, and what is first set aside for it. */
+export const UNKNOWN_MB = 2048
 const CORES_PER_JOB = 4
 const PRESSURE_LIMIT = 10
 const LOCK_STALE_MS = 10_000
 const LOCK_WAIT_MS = 5_000
 
+/** What to set aside for a command that uses `currentMb` now: a measured one that outgrows its peaks gets a
+ *  quarter more than it uses, and one nobody measured gets half more, before it reaches what it had. */
+export function reservationMb(needMb: number | null, currentMb: number): number {
+  if (needMb === null) return Math.round(Math.max(UNKNOWN_MB, currentMb * 1.5))
+  return Math.round(currentMb > needMb ? currentMb * 1.25 : needMb)
+}
+
 /** What the running commands are still expected to grow by. */
 export function growthMb(running: Ticket[]): number {
-  return running.reduce((sum, ticket) => sum + Math.max(0, (ticket.needMb ?? 0) - ticket.currentMb), 0)
+  return running.reduce((sum, ticket) => sum + Math.max(0, (ticket.reservedMb ?? ticket.needMb ?? 0) - ticket.currentMb), 0)
 }
 
 /** Whether `own` may start now, beside the tickets of the others. */
@@ -146,7 +155,7 @@ export class Place {
       const others = readTickets(this.dir).filter((ticket) => ticket.pid !== this.ticket.pid)
       const decision = decide(this.ticket, others, readMemory(), cpus().length)
       const stuck = !decision.go && decision.reason === 'memory' && !others.some((ticket) => ticket.state === 'running')
-      if (decision.go) Object.assign(this.ticket, { state: 'running', runningSince: Date.now(), stuck: false })
+      if (decision.go) Object.assign(this.ticket, { state: 'running', runningSince: Date.now(), stuck: false, reservedMb: reservationMb(this.ticket.needMb, 0) })
       if (decision.go || stuck !== Boolean(this.ticket.stuck)) {
         this.ticket.stuck = stuck
         this.save()
@@ -157,6 +166,8 @@ export class Place {
 
   measured(currentMb: number): void {
     this.ticket.currentMb = currentMb
+    // Never smaller again: what it used once it may use again.
+    this.ticket.reservedMb = Math.max(this.ticket.reservedMb ?? 0, reservationMb(this.ticket.needMb, currentMb))
     this.save()
   }
 

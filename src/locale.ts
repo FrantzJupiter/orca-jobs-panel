@@ -4,6 +4,7 @@ export function language(locale: string): 'pt' | 'en' {
 }
 
 const EN = {
+  'Encerrado ao chegar a {size} GB de memória, para não travar o computador': 'Ended at {size} GB of memory, to keep the computer responsive',
   'Na fila': 'Queued',
   'na fila': 'queued',
   'Atrás de: {job}': 'Behind: {job}',

@@ -931,7 +931,7 @@ function JobRow({ job, now }: { job: Job; now: number }) {
   const time = agoLocal(job.modifiedAt, now)
   const elapsed = duration(job.modifiedAt - job.startedAt)
   const failed = job.status === 'failed'
-  const reason = failed ? job.reason ?? (job.exitCode === undefined ? '' : `${t('Código de saída')} ${job.exitCode}`) : ''
+  const reason = failed && job.ceilingMb ? t('Encerrado ao chegar a {size} GB de memória, para não travar o computador', { size: (job.ceilingMb / 1024).toFixed(1) }) : failed ? job.reason ?? (job.exitCode === undefined ? '' : `${t('Código de saída')} ${job.exitCode}`) : ''
   const counted = tallyText(job)
   const { agent, metadata } = jobOrigin(job)
   const summary = [

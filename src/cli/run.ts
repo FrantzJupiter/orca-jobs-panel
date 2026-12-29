@@ -6,10 +6,12 @@ import { createWriteStream, existsSync, fstatSync, mkdirSync } from 'node:fs'
 import { constants } from 'node:os'
 import { join } from 'node:path'
 import { duration } from '../format'
-import { treeMb } from './memory'
+import { Cap, capAsked, capWorks, ceilingMb } from './cap'
+import { record } from './journal'
+import { readMemory, treeMb } from './memory'
 import { jobsDir, writeJson } from './paths'
 import { planFor, remember, type Plan } from './peaks'
-import { Place, type Decision, type Ticket } from './queue'
+import { Place, reservationMb, type Decision, type Ticket } from './queue'
 import { currentSession, currentShell } from './session'
 
 export interface RunOptions {
@@ -103,13 +105,16 @@ export async function run(options: RunOptions): Promise<number> {
   const queued = !held && (options.alone || (options.queue ?? (!nested && plan.queue)))
   const session = nested && !queued ? undefined : currentSession(cwd)
   let place: Place | undefined
+  let waited: { ms: number; why?: string } = { ms: 0 }
+  const capped = queued && capAsked() && capWorks()
   if (queued) {
     try {
-      place = new Place({ command: title, cwd, needMb: plan.needMb, alone: options.alone || plan.needMb === null, who: session?.label, expectedMs: plan.ms })
+      place = new Place({ command: title, cwd, needMb: plan.needMb, alone: options.alone || (plan.needMb === null && !capped), who: session?.label, expectedMs: plan.ms })
       const arrived = Date.now()
       for (let told = ''; ; ) {
         const { decision, others } = await place.tryStart()
         if (decision.go) {
+          waited = { ms: Date.now() - arrived, ...(told ? { why: told } : {}) }
           if (told) say(`started after ${duration(Date.now() - arrived)}`)
           break
         }
@@ -148,11 +153,14 @@ export async function run(options: RunOptions): Promise<number> {
   }
 
   const env = { ...process.env, ...(log && path ? { JOBRUN_LOG: path } : {}), ...(place ? { LONGRUN_HELD: '1' } : {}) }
+  const memory = capped && place ? readMemory() : undefined
+  const cap = memory && place ? new Cap(ceilingMb(0, reservationMb(plan.needMb, 0), memory)) : undefined
+  const [run = '', ...rest] = cap ? cap.command([program, ...args]) : [program, ...args]
   const merged = Boolean(log) && sameOutput()
   // One pipe for both keeps the order of the lines; `exec` leaves the command with the pid spawned.
   child = merged
-    ? spawn('sh', ['-c', 'exec "$@" 2>&1', 'sh', program, ...args], { env, stdio: ['inherit', 'pipe', 'inherit'] })
-    : spawn(program, args, { env, stdio: log ? ['inherit', 'pipe', 'pipe'] : 'inherit' })
+    ? spawn('sh', ['-c', 'exec "$@" 2>&1', 'sh', run, ...rest], { env, stdio: ['inherit', 'pipe', 'inherit'] })
+    : spawn(run, rest, { env, stdio: log ? ['inherit', 'pipe', 'pipe'] : 'inherit' })
   if (stopped) child.kill(stopped)
   for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
     if (!from) continue
@@ -169,10 +177,12 @@ export async function run(options: RunOptions): Promise<number> {
     peak = Math.max(peak, used)
     try {
       place?.measured(used)
+      const now = cap && readMemory()
+      if (cap && now && child?.pid) cap.follow(child.pid, place?.ticket.reservedMb ?? 0, now)
     } catch {
       // The place stays with its last reading.
     }
-    sampler = setTimeout(sample, Date.now() - meta.startedAt < SETTLED_MS ? SAMPLE_MS : SLOW_SAMPLE_MS)
+    sampler = setTimeout(sample, cap || Date.now() - meta.startedAt < SETTLED_MS ? SAMPLE_MS : SLOW_SAMPLE_MS)
   }
   if (!nested || place) sampler = setTimeout(sample, SAMPLE_MS / 4)
 
@@ -186,11 +196,24 @@ export async function run(options: RunOptions): Promise<number> {
     running.on('close', (exit, signal) => resolve(stopped ? codeOf(null, stopped) : codeOf(exit, signal)))
   })
   clearTimeout(sampler)
+  const hit = cap?.hit(code) ?? false
+  if (hit) say(`STOPPED: it reached the ${gb(cap?.mb ?? 0)} of memory this machine could give it. The command did not fail by itself; close other apps or run less at once, then try again.`)
+  if (place) {
+    try {
+      record({
+        at: meta.startedAt, command: title.slice(0, 200), waitedMs: waited.ms, why: waited.why, needMb: plan.needMb,
+        reservedMb: place.ticket.reservedMb ?? 0, peakMb: peak, ceilingMb: cap?.mb, ms: Date.now() - meta.startedAt, code, ...(hit ? { hit } : {})
+      })
+    } catch {
+      // Only the report misses it.
+    }
+  }
   place?.leave()
   if (!nested || place) {
     try {
       // Over before the first sample: too quick to have used much.
-      if (peak > 0 || code === 0) remember(title, cwd, { mb: Math.max(peak, 1), ms: Date.now() - meta.startedAt, at: Date.now() }, code === 0)
+      // Ended by the ceiling: it needs at least that much, whether or not it was measured before.
+      if (peak > 0 || code === 0) remember(title, cwd, { mb: Math.max(peak, hit ? cap?.mb ?? 0 : 1), ms: Date.now() - meta.startedAt, at: Date.now() }, code === 0 || hit)
     } catch {
       // Measured again next time.
     }
@@ -199,7 +222,7 @@ export async function run(options: RunOptions): Promise<number> {
     const written = log
     await new Promise((resolve) => written.end(resolve))
     try {
-      writeJson(`${path}.meta.json`, { ...meta, ...(peak ? { peakMb: peak } : {}), exitCode: code })
+      writeJson(`${path}.meta.json`, { ...meta, ...(peak ? { peakMb: peak } : {}), ...(hit ? { ceilingMb: cap?.mb } : {}), exitCode: code })
     } catch {
       // The log's last lines still say how it ended.
     }

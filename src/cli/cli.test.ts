@@ -7,7 +7,9 @@ import { lineFor, withHook } from './install'
 import { parseRun } from './main'
 import { readMemory, treeMb, type Memory } from './memory'
 import { bare, keyOf, knownOf, mayBeHeavy, repositoryOf, withRun } from './peaks'
-import { decide, growthMb, type Ticket } from './queue'
+import { ceilingMb } from './cap'
+import { reportText } from './journal'
+import { decide, growthMb, reservationMb, type Ticket } from './queue'
 import { commandsIn, wrapHeavy } from './rewrite'
 import { adviceFor } from './status'
 
@@ -153,4 +155,31 @@ test('reads the options of run up to the command', () => {
   assert.deepEqual(parseRun(['-n', 'x', '--wait', '5', '--', 'bun', '-n']), { command: ['bun', '-n'], name: 'x', waitMs: 5_000, log: true })
   assert.deepEqual(parseRun(['bun', 'test', '--wait'])?.command, ['bun', 'test', '--wait'])
   for (const args of [[], ['--'], ['--what', '--', 'x'], ['--wait']]) assert.equal(parseRun(args), null)
+})
+
+test('what is set aside follows a command that outgrows it', () => {
+  assert.equal(reservationMb(null, 0), 2_048)
+  assert.equal(reservationMb(null, 4_000), 6_000)
+  assert.equal(reservationMb(3_000, 2_900), 3_000)
+  assert.equal(reservationMb(3_000, 4_000), 5_000)
+  // Under a ceiling, an unmeasured command runs beside others, and keeps what it may still take.
+  assert.equal(reason({ order: 10, needMb: null, alone: false }, [ticket({})], memory(), 12), 'go')
+  const growing = ticket({ needMb: null, currentMb: 6_000, reservedMb: 9_000 })
+  assert.equal(growthMb([growing]), 3_000)
+  assert.equal(reason({ order: 11, needMb: 8_000, alone: false }, [growing], memory(), 12), 'memory')
+})
+
+test('the ceiling gives what is free, and never less than was set aside', () => {
+  assert.equal(ceilingMb(1_000, 2_048, memory({ availableMb: 9_500 })), 9_000)
+  assert.equal(ceilingMb(1_000, 6_000, memory({ availableMb: 2_000 })), 6_000)
+  assert.equal(ceilingMb(5_000, 4_000, memory({ availableMb: 1_000 })), 5_256)
+})
+
+test('the report counts waits, short estimates and commands the ceiling ended', () => {
+  const entry = { at: 1, command: 'bun run build', waitedMs: 0, needMb: 1_000, reservedMb: 1_000, peakMb: 900, ms: 5, code: 0 }
+  const text = reportText([entry, { ...entry, waitedMs: 60_000, needMb: null }, { ...entry, peakMb: 3_000, ceilingMb: 3_072, code: 137, hit: true }])
+  assert.match(text, /3 queued runs, 1 never/)
+  assert.match(text, /Waited: 1 runs/)
+  assert.match(text, /set aside: 1/)
+  assert.match(text, /ceiling: 1\n.*3\.0 GB {2}bun run build/)
 })

@@ -245,6 +245,8 @@ interface Meta {
   pid?: number
   startedAt?: number
   exitCode?: number
+  /** The memory ceiling that ended it, in MB. */
+  ceilingMb?: number
   /** The agent's shell it ran in: the commands of one call share it. */
   shell?: { pid: number; startedAt: number }
 }
@@ -265,6 +267,7 @@ function applyMeta(job: Job, metaPath: string): Job {
   const meta = existsSync(metaPath) ? readMeta(metaPath) : undefined
   if (!meta) return job
   job.session = meta.session
+  if (typeof meta.ceilingMb === 'number') job.ceilingMb = meta.ceilingMb
   if (typeof meta.shell?.pid === 'number' && typeof meta.shell.startedAt === 'number') job.shell = meta.shell
   job.command = meta.command
   job.cwd = meta.cwd
@@ -697,6 +700,7 @@ function joinCalls(jobs: Job[], now: number): Job[] {
       lastLine: (running ?? last).lastLine,
       exitCode: isRunning ? undefined : decides.exitCode,
       reason: isRunning ? undefined : decides.reason,
+      ceilingMb: isRunning ? undefined : decides.ceilingMb,
       size: parts.reduce((sum, job) => sum + job.size, 0)
     }
     if (parts.length > 1) {

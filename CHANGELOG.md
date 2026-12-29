@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **A memory ceiling for each queued command**, off by default and turned on with `longrun cap on` (Linux with
+  systemd). It moves with the memory that is free; a command that would take what the machine needs is ended
+  alone, with the reason in its card and in the agent's output. With it, a command nobody measured no longer
+  waits for an empty queue: 2 GB are set aside for it, and more as it grows.
+- What the queue sets aside follows a command that uses more than it did before.
+- `longrun report` adds up a week of waits, estimates that fell short and commands the ceiling ended.
+
 ## 0.12.5 - 2026-12-29
 
 - A command waiting in the queue says so: a clock, how long it has waited and what it waits for, a grey bar,

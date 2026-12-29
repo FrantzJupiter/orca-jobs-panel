@@ -109,16 +109,24 @@ the exit code and failure reason when available. Codex rollouts are read from `C
 - When the queue cannot be used, as in a read-only sandbox, the command runs at once. Without `/proc`
   (macOS), queued commands run one at a time.
 
+With `longrun cap on`, each queued command runs in a systemd scope of its own (`src/cli/cap.ts`). Its
+`memory.max` is set again every second, to what was set aside for it or to all that is free down to half of
+what is kept for the desktop, whichever is more. It may put 512 MB in swap, which slows it down first; past
+that the kernel ends the whole scope. `memory.high` is not used, since a command with nothing to reclaim
+freezes there. A command nobody measured then runs beside others, with 2 GB set aside, or half more than it
+uses. Each queued run leaves a line in `~/.local/state/longrun/runs.jsonl`, which `longrun report` reads.
+
 `--wait <seconds>` (30 minutes by default) bounds the wait; then it exits 75 and nothing ran. `--alone`
 keeps every other queued command out, `--no-queue` skips the queue, and `--no-log` leaves the output alone.
-`LONGRUN_QUEUE=0` turns the queue off, and `LONGRUN_FLOOR_MB` changes what is kept free.
+`LONGRUN_QUEUE=0` turns the queue off, `LONGRUN_FLOOR_MB` changes what is kept free, and
+`LONGRUN_CEILING_MB` sets the most one command may hold.
 
 The hook (`src/cli/hook.ts`) puts `jobrun --` before the heavy commands of a shell line and leaves the rest
 as written. A line it does not fully understand, such as one with a heredoc, is not touched, and an
 error in the hook lets the command run as asked. When a foreground Claude call will have to wait, the hook also
 extends its time limit by up to four minutes.
 
-A queued command has no log until it starts, so the panel lists it as running if it waits for long.
+A queued command has no log until it starts, so the panel reads its place in the queue and shows what it waits for.
 
 ## Search, history and language
 
