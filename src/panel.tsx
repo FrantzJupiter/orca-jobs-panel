@@ -35,7 +35,7 @@ import { isMinor, WORK_LABEL } from './command'
 import { language, translate, type Message } from './locale'
 import { about, ago, clock, duration, resetTime, when } from './format'
 import { conversationId, matchesStatus } from './history'
-import type { HistoryListing, HistoryQuery, Job, JobFilter, JobListing, JobStatus, Page, Step, UsageLine, UsageWindow } from './protocol'
+import type { HistoryListing, HistoryQuery, Job, JobFilter, JobListing, JobStatus, Page, Queue, QueueEntry, Step, UsageLine, UsageWindow } from './protocol'
 
 const listing = atom<{ answer: JobListing; history: HistoryListing | null; key: string } | null>(null)
 const query = atom('')
@@ -1361,6 +1361,61 @@ function Usage() {
   )
 }
 
+// ── Queue ──────────────────────────────────────────────────────────────────────────────────
+
+const gigabytes = (mb: number) => (mb / 1024).toLocaleString(env.locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+
+const WHY: Record<Exclude<NonNullable<QueueEntry['reason']>, 'memory'>, Message> = {
+  ahead: 'Espera os da frente',
+  'self-alone': 'Precisa rodar sozinho',
+  alone: 'O atual precisa rodar sozinho',
+  cpu: 'Processador ocupado',
+  pressure: 'Pouca memória no momento'
+}
+
+function whyQueued({ reason, needMb = 0 }: QueueEntry, usableMb = 0): string {
+  if (!reason) return t('Prestes a começar')
+  return reason === 'memory' ? t('Precisa de {need} GB, há {free} GB', { need: gigabytes(needMb), free: gigabytes(usableMb) }) : t(WHY[reason])
+}
+
+function QueueRow({ entry, place, usableMb }: { entry: QueueEntry; place: number; usableMb?: number }) {
+  const active = entry.state === 'running'
+  const detail = active ? entry.usedMb > 0 ? t('usa {size} GB', { size: gigabytes(entry.usedMb) }) : '' : whyQueued(entry, usableMb)
+  const left = entry.leftMs === undefined ? '' : entry.leftMs > 0 ? t('falta {time}', { time: about(entry.leftMs) }) : t('Passou do previsto')
+  return (
+    <Box direction="row" align="start" gap="xs">
+      <StatusMark mark={active ? '●' : String(place)} tone={active ? 'accent' : undefined} />
+      <Box grow minWidth={0} gap="none">
+        <Box direction="row" justify="between" align="center" gap="xs">
+          <Text size="xs" weight="medium" truncate>{entry.title}</Text>
+          <Box shrink={false}><Text size="xs" muted>{left || <RelativeTime at={entry.since} />}</Text></Box>
+        </Box>
+        {/* The reason on its own line: beside a long project name it would be cut. */}
+        {entry.who ? <Text size="xs" muted truncate>{active && detail ? `${entry.who} · ${detail}` : entry.who}</Text> : null}
+        {detail && !(active && entry.who) ? <Text size="xs" muted>{detail}</Text> : null}
+      </Box>
+    </Box>
+  )
+}
+
+/** Every heavy command of this user in the queue: what runs, then what waits, by its place. */
+function QueueSection({ queue }: { queue: Queue }) {
+  const active = queue.entries.filter(({ state }) => state === 'running').length
+  return (
+    <Box gap="xs">
+      <Row justify="between" gap="sm">
+        <Text size="xs" muted weight="semibold">{t('Fila').toLocaleUpperCase(env.locale)}</Text>
+        {queue.usableMb === undefined ? null : <Text size="xs" muted truncate>{t('{size} GB para novos comandos', { size: gigabytes(queue.usableMb) })}</Text>}
+      </Row>
+      <Surface>
+        <Box padding="xs" gap="sm">
+          {queue.entries.map((entry, index) => <QueueRow entry={entry} place={index - active + 1} usableMb={queue.usableMb} />)}
+        </Box>
+      </Surface>
+    </Box>
+  )
+}
+
 export default function Panel() {
   const state = read(listing)
   const request = historyRequest()
@@ -1405,6 +1460,7 @@ export default function Panel() {
   return (
     <Stack gap="md">
       <Usage />
+      {state?.answer.queue?.entries.length ? <QueueSection queue={state.answer.queue} /> : null}
       <Box gap="sm">
         <Row justify="between" gap="sm">
           <Text size="xs" muted weight="semibold">{t('Atividade dos agentes').toLocaleUpperCase(env.locale)}</Text>

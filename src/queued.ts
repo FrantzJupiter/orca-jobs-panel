@@ -1,13 +1,39 @@
 // What waits in the queue: the panel says so instead of drawing it as running.
 import { commandWords } from './names'
 import { runsUnder, type Proc } from './procs'
-import type { Job } from './protocol'
-import type { Ticket } from './cli/queue'
+import type { Job, Queue } from './protocol'
+import type { Memory } from './cli/memory'
+import { decide, growthMb, type Ticket } from './cli/queue'
 
-/** Marks each running job that holds a waiting place: it is the process in the queue, or runs it. */
+/** The job a ticket belongs to: it is the process in the queue, or runs it. */
+function jobFor({ pid }: Ticket, jobs: Job[], procs: Map<number, Proc>): Job | undefined {
+  return jobs.find((job) => job.status === 'running' && job.pid !== undefined && (job.pid === pid || runsUnder(pid, job.pid, procs)))
+}
+
+/** The whole queue for the panel, with each command named as its own card is. */
+export function queueOf(tickets: Ticket[], jobs: Job[], procs: Map<number, Proc>, memory: Memory | undefined, cores: number, now: number): Queue {
+  const running = tickets.filter((ticket) => ticket.state === 'running')
+  const waiting = tickets.filter((ticket) => ticket.state === 'waiting')
+  return {
+    usableMb: memory && Math.max(0, memory.availableMb - memory.floorMb - growthMb(running)),
+    entries: [...running, ...waiting].map((ticket) => {
+      const { pid, who, state, order, runningSince, expectedMs, currentMb } = ticket
+      const entry = { pid, who, state, title: jobFor(ticket, jobs, procs)?.title ?? commandWords(ticket.command, ticket.cwd), usedMb: currentMb }
+      if (state === 'running') {
+        const since = runningSince ?? order
+        return { ...entry, since, leftMs: expectedMs ? Math.max(0, expectedMs - (now - since)) : undefined }
+      }
+      const decision = decide(ticket, tickets.filter((other) => other !== ticket), memory, cores)
+      if (decision.go) return { ...entry, since: order }
+      const reason = decision.reason === 'alone' && ticket.alone ? 'self-alone' : decision.reason
+      return { ...entry, since: order, reason, needMb: decision.needMb }
+    })
+  }
+}
+
+/** Marks each running job that holds a waiting place. */
 export function markQueued(jobs: Job[], tickets: Ticket[], procs: Map<number, Proc>, now: number): void {
-  const jobOf = ({ pid }: Ticket) =>
-    jobs.find((job) => job.status === 'running' && job.pid !== undefined && (job.pid === pid || runsUnder(pid, job.pid, procs)))
+  const jobOf = (ticket: Ticket) => jobFor(ticket, jobs, procs)
   const ahead = tickets.find((ticket) => ticket.state === 'running')
   // By the name its own card has.
   const behind = ahead && (jobOf(ahead)?.title ?? commandWords(ahead.command))

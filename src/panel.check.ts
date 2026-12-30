@@ -1,5 +1,5 @@
 import { defineCheck } from 'orca/testing'
-import type { Job, UsageLine } from './protocol'
+import type { Job, Queue, UsageLine } from './protocol'
 
 const MIN = 60_000
 // Fixed, so the shots of each scenario stay the same.
@@ -138,7 +138,15 @@ const usage: { lines: UsageLine[] } = { lines: [
 const { estimate: _, ...plain } = exe
 const withoutEstimate = { ...plain, title: 'Desktop app build' }
 
+const queue: Queue = { usableMb: 3380, entries: [
+  { pid: 1, title: 'CI local (lint, tipos e testes)', who: 'Claude · shop', state: 'running', since: NOW - 7 * MIN, leftMs: 270_000, usedMb: 4200 },
+  { pid: 2, title: 'Build do app desktop', who: 'Codex · design-system', state: 'waiting', since: Date.now() - 3 * MIN, usedMb: 0, reason: 'memory', needMb: 6350 },
+  { pid: 3, title: 'eval-fig.sh find Button', state: 'waiting', since: Date.now() - MIN, usedMb: 0, reason: 'ahead', needMb: 4300 }
+] }
+
 export default defineCheck({
+  queue: { locale: 'pt-BR', theme: 'dark', requests: { 'jobs.locale': { ok: true }, 'jobs.list': { jobs: [running], dirs: ['/logs'], readAt: NOW, queue }, 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.beats': { ok: true } } },
+  queueEnglish: { locale: 'en-US', theme: 'light', requests: { 'jobs.locale': { ok: true }, 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW, queue }, 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.beats': { ok: true } } },
   usage: { locale: 'pt-BR', theme: 'dark', requests: { 'jobs.locale': { ok: true }, 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW }, 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.beats': { ok: true } } },
   usageEnglish: { locale: 'en-US', theme: 'light', requests: { 'jobs.locale': { ok: true }, 'jobs.list': { jobs: [], dirs: ['/logs'], readAt: NOW }, 'usage.get': usage, 'jobs.pause': { ok: true }, 'jobs.beats': { ok: true } } },
   lightEnglish: {

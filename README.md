@@ -38,6 +38,7 @@ Review the requested access, then open **Jobs** in the right sidebar.
 ## Queue
 
 `jobrun` runs a command with its log in the panel and, when it is heavy, waits until it fits in memory.
+The panel lists the queue while something is in it: what runs, what waits and why.
 Clone this repository and link its commands (they need Node 18 or later):
 
 ```sh

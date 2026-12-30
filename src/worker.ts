@@ -2,13 +2,15 @@
 // A write to any log posts jobs.changed, at most once a second, so an open panel re-reads it;
 // while a job runs it also posts every TICK_MS, so progress and the estimate keep moving.
 import { existsSync, watch, type FSWatcher } from 'node:fs'
+import { cpus } from 'node:os'
 import { basename } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { runCleanup } from './cleanup'
 import { alive, closePhases, findRunning, jobOf, mergePhases, readProcs, stopTree } from './procs'
 import { Agents } from './agents'
 import { recordedJobs } from './recorded'
-import { markQueued } from './queued'
+import { markQueued, queueOf } from './queued'
+import { readMemory } from './cli/memory'
 import { readTickets } from './cli/queue'
 import { JobHistory } from './history'
 import { describeJobs, unsettled } from './origin'
@@ -237,7 +239,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   // notifications must follow a build with the panel closed.
   ticker = setInterval(() => {
     quiet += TICK_MS
-    if (running || quiet >= RUNNING_WINDOW_MS / 3) {
+    // A queued command without a log changes no watched folder.
+    if (running || quiet >= RUNNING_WINDOW_MS / 3 || readTickets().length > 0) {
       quiet = 0
       void read()
         .then(changed)
@@ -391,7 +394,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
     const ownNames = parseNames(nameSetting)
     describeJobs(jobs, agents, ownNames)
-    markQueued(visible, readTickets(), procs, now)
+    const tickets = readTickets()
+    markQueued(visible, tickets, procs, now)
+    const queue = tickets.length ? queueOf(tickets, visible, procs, readMemory(), cpus().length, now) : undefined
     // A run stopped from the panel whose script wrote no end line: it was cancelled, it did not stall.
     for (const job of visible) {
       if (cancelled.has(job.path) && (job.status === 'running' || job.status === 'idle') && (job.pid === undefined || !alive(job.pid, job.startedAt))) {
@@ -400,7 +405,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         for (const step of job.steps) if (step.state === 'pending') step.state = 'skipped'
       }
     }
-    running = jobs.some((job) => job.status === 'running' || unsettled(job, now))
+    running = tickets.length > 0 || jobs.some((job) => job.status === 'running' || unsettled(job, now))
     if (listed.size) {
       const byPath = new Map(visible.map((job) => [job.path, job] as const))
       for (const [path, previous] of listed) {
@@ -415,7 +420,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       : null
     const keep = visible.filter((job) => job.status === 'running').map(runKey)
     const finishedCount = visible.length - keep.length
-    const listing = { jobs, dirs: watched, readAt: now, finishedCount, cleanupError: cleaned?.error }
+    const listing = { jobs, dirs: watched, readAt: now, finishedCount, cleanupError: cleaned?.error, queue }
     let index: JobHistory | undefined
     const snapshot: Snapshot = {
       listing, through: now, keep, finished: finishedCount,

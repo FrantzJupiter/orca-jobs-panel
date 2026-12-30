@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { about, duration, when } from './format'
-import { markQueued } from './queued'
+import { markQueued, queueOf } from './queued'
 import { countsIn, countTests, estimate, inModelOrder, lastMeaningful, reasonOf, expandDirs, familyOf, ignoreMatcher, listJobs, median, statusOf, stepName, tallyOf } from './jobs'
 import { runCleanup } from './cleanup'
 import { isWait, mainCommand, workOf } from './command'
@@ -877,6 +877,21 @@ test('a job with a waiting place in the queue says what it waits for', () => {
   markQueued([job, ahead], [ticket(20, 'running', 'bun run build'), ticket(11, 'waiting', 'bun test')], procs, 31_000)
   assert.equal(job.queued?.behind, 'Build the shop')
   assert.equal(ahead.queued, undefined)
+})
+
+test('the queue lists what runs, then what waits and why, also without a job of its own', () => {
+  const ticket = (pid: number, state: 'running' | 'waiting', order: number, needMb: number, alone = false) => ({ pid, state, order, needMb, alone, command: 'bun run check --all', cwd: '/', currentMb: state === 'running' ? 500 : 0, expectedMs: 60_000, ...(state === 'running' ? { runningSince: 1000 } : {}) })
+  const memory = { totalMb: 16_000, availableMb: 7_000, floorMb: 3_000, swapTotalMb: 0, swapFreeMb: 0, pressure: 0 }
+  const job = { path: 'a', status: 'running', pid: 20, title: 'Check the shop' } as Job
+  const { entries, usableMb } = queueOf([ticket(10, 'waiting', 1, 9_000), ticket(20, 'running', 2, 1_500), ticket(30, 'waiting', 3, 100)], [job], new Map(), memory, 12, 31_000)
+  assert.equal(usableMb, 3_000)
+  assert.deepEqual(entries.map(({ pid, title, reason, leftMs }) => [pid, title, reason, leftMs]), [
+    [20, 'Check the shop', undefined, 30_000],
+    [10, 'bun run check --all', 'memory', undefined],
+    [30, 'bun run check --all', 'ahead', undefined]
+  ])
+  const alone = queueOf([ticket(20, 'running', 1, 100), ticket(30, 'waiting', 2, 100, true)], [], new Map(), memory, 12, 100_000)
+  assert.deepEqual(alone.entries.map(({ reason, leftMs }) => [reason, leftMs]), [[undefined, 0], ['self-alone', undefined]])
 })
 
 test('durations of commands nobody runs any more are forgotten, sooner when they ran only once', () => {

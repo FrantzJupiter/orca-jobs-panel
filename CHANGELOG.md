@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The queue has a section of its own while something is in it: what runs with its memory and time left, then what
+  waits, by its place, with who asked for it and why it waits. Commands run without a log are there too.
+
 ## 0.13.10 - 2026-12-30
 
 - The panel no longer stops with `value exceeds 262144 bytes` after many different commands: the durations it keeps

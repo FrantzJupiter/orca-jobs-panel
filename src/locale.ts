@@ -5,6 +5,16 @@ export function language(locale: string): 'pt' | 'en' {
 
 const EN = {
   'Encerrado ao chegar a {size} GB de memória, para não travar o computador': 'Ended at {size} GB of memory, to keep the computer responsive',
+  Fila: 'Queue',
+  '{size} GB para novos comandos': '{size} GB for new commands',
+  'usa {size} GB': 'uses {size} GB',
+  'Espera os da frente': 'Waits for the ones ahead',
+  'Precisa rodar sozinho': 'Has to run alone',
+  'O atual precisa rodar sozinho': 'The current one has to run alone',
+  'Processador ocupado': 'Processor busy',
+  'Pouca memória no momento': 'Short of memory right now',
+  'Precisa de {need} GB, há {free} GB': 'Needs {need} GB, {free} GB available',
+  'Prestes a começar': 'About to start',
   'Na fila': 'Queued',
   'na fila': 'queued',
   'Atrás de: {job}': 'Behind: {job}',
