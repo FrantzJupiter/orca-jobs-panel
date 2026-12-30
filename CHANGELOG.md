@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 - 2026-12-30
 
 - The queue has a section of its own while something is in it: what runs with its memory and time left, then what
   waits, by its place, with who asked for it and why it waits. Commands run without a log are there too.
