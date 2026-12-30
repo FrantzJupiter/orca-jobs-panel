@@ -30,7 +30,7 @@ Longrun requires Orca 1.4.274 or later. In **Settings → Plugins**, search the 
 **Longrun** by **frantzjupiter**, or install from GitHub (use `orca-ide` outside an Orca terminal on Linux):
 
 ```sh
-orca plugin install FrantzJupiter/orca-jobs-panel@v0.14.0
+orca plugin install FrantzJupiter/orca-jobs-panel@v0.15.0
 ```
 
 Review the requested access, then open **Jobs** in the right sidebar.
@@ -38,7 +38,7 @@ Review the requested access, then open **Jobs** in the right sidebar.
 ## Queue
 
 `jobrun` runs a command with its log in the panel and, when it is heavy, waits until it fits in memory.
-The panel lists the queue while something is in it: what runs, what waits and why.
+The **Queue** card of the panel opens to what runs, what waits and why.
 Clone this repository and link its commands (they need Node 18 or later):
 
 ```sh

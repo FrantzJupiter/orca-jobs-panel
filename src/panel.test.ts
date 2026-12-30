@@ -15,6 +15,14 @@ function finished(name: string, session: Session): Job {
   }
 }
 
+/** Presses the block a list names: each list of the panel holds one, and the whole of it answers. */
+async function pressBlock(ui: Awaited<ReturnType<typeof mount>>, label: string): Promise<void> {
+  const index = ui.findAll({ type: 'List' }).findIndex((list) => list.props.label === label)
+  const block = ui.findAll({ type: 'ListItem' })[index]
+  assert.ok(block, `no block "${label}"`)
+  await ui.press(block)
+}
+
 test('chooses a conversation and searches its paged history before switching back to all', async () => {
   const jobs = [finished('Falha cadastro', beta), finished('Falha carrinho recente', alpha), finished('Falha carrinho antiga', alpha)]
   const base = { jobs: jobs.slice(0, 1), dirs: ['/logs'], readAt: now, finishedCount: 3 }
@@ -26,14 +34,14 @@ test('chooses a conversation and searches its paged history before switching bac
   } }) })
   try {
     assert.equal(ui.find({ text: 'Falha cadastro' }), null)
-    await ui.press({ label: 'Abrir Cadastro' })
+    await pressBlock(ui, 'Abrir Cadastro')
     assert.ok(ui.find({ text: 'Falha cadastro' }))
     await ui.press({ text: 'Esta conversa' })
     assert.ok(ui.find({ label: 'Escolher conversa' }))
     assert.equal(ui.find({ text: 'Falha cadastro' }), null)
     await ui.select({ label: 'Escolher conversa' }, alpha.id)
     assert.equal(ui.find({ text: 'Falha carrinho recente' }), null)
-    await ui.press({ text: 'Ver mais 1 job' })
+    await pressBlock(ui, 'Abrir Carrinho')
     assert.ok(ui.find({ text: 'Falha carrinho recente' }))
     await ui.type({ label: 'Buscar no histórico' }, 'REVISAO', { submit: true })
     await ui.press({ text: 'Próxima' })
@@ -63,15 +71,15 @@ test('keeps the active job visible while other jobs start collapsed in each conv
     assert.ok(ui.find({ text: 'Waiting for server' }))
     assert.equal(ui.find({ text: 'Failed checkout spec' }), null)
     assert.equal(ui.find({ text: 'Completed registration spec' }), null)
-    await ui.press({ text: 'Show 1 more job' })
+    await pressBlock(ui, 'Expand Carrinho')
     assert.ok(ui.find({ text: 'Waiting for server' }))
     assert.ok(ui.find({ text: 'Failed checkout spec' }))
     assert.equal(ui.find({ text: 'Completed registration spec' }), null)
-    await ui.press({ label: 'Collapse Carrinho' })
+    await pressBlock(ui, 'Collapse Carrinho')
     assert.ok(ui.find({ text: 'Compiling app' }))
     assert.ok(ui.find({ text: 'Waiting for server' }))
     assert.equal(ui.find({ text: 'Failed checkout spec' }), null)
-    await ui.press({ label: 'Expand Cadastro' })
+    await pressBlock(ui, 'Expand Cadastro')
     assert.ok(ui.find({ text: 'Completed registration spec' }))
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.warnings, [])
@@ -94,16 +102,9 @@ test('pressing a conversation opens it, and the totals filter the list', async (
   try {
     assert.ok(ui.find({ text: 'Terminal, rotina ou aplicativo' }))
     assert.equal(ui.find({ text: 'Completed registration spec' }), null)
-    // The four totals come first, then the conversations, newest start first.
-    const item = (index: number) => {
-      const found = ui.findAll({ type: 'ListItem' })[index]
-      assert.ok(found)
-      return found
-    }
-    const headers = ui.findAll({ type: 'List' }).map((list) => list.props.label)
-    await ui.press(item(headers.indexOf('Cadastro')))
+    await pressBlock(ui, 'Abrir Cadastro')
     assert.ok(ui.find({ text: 'Completed registration spec' }))
-    await ui.press(item(headers.indexOf('Filtro: Falhas')))
+    await pressBlock(ui, 'Filtro: Falhas')
     assert.equal(ui.find({ text: 'Completed registration spec' }), null)
     assert.ok(ui.find({ text: 'Fora de um agente' }))
     assert.deepEqual(ui.errors, [])
@@ -202,7 +203,7 @@ test('side bars show each step of a job, and the name of its conversation has no
     'jobs.list': { jobs: [passed, partly, running, failedStep], dirs: ['/logs'], readAt: now, finishedCount: 3 }
   } }) })
   try {
-    await ui.press({ label: 'Abrir Carrinho' })
+    await pressBlock(ui, 'Abrir Carrinho')
     assert.deepEqual(sideBars(ui.tree()), [
       ['success', '-', 'accent', '-', true],
       ['success'],
@@ -354,9 +355,9 @@ test('a refresh button turns while it reads and then says how it went', async ()
   }
 })
 
-test('a task is one card under its state, and the queue shows only what the cards do not say', async () => {
+test('a task is one card under its state, and the queue opens with a press', async () => {
   const running: Job = { ...finished('Building', alpha), status: 'running', modifiedAt: now }
-  const entry = { pid: 1, title: 'Building', state: 'running', listed: true, since: now, usedMb: 900 } as const
+  const entry = { pid: 1, title: 'Building', state: 'running', command: 'bun run build --all', since: now, usedMb: 900 } as const
   const waits = { pid: 2, title: 'Checking types', who: 'Codex · Loja', state: 'waiting', since: now, usedMb: 0, reason: 'memory', needMb: 6144 } as const
   let queue: Queue = { usableMb: 3072, entries: [entry] }
   const ui = await mount(panel, { locale: 'pt-BR', host: mockHost({ settings: { animations: false }, requests: {
@@ -366,14 +367,26 @@ test('a task is one card under its state, and the queue shows only what the card
   try {
     assert.ok(ui.find({ text: 'Em andamento' }))
     assert.ok(ui.find({ text: 'Terminadas' }))
-    assert.equal(ui.find({ text: 'Fila' }), null)
+    // Closed while nothing waits, and there all the same.
+    assert.ok(ui.find({ text: '1 rodando' }))
+    assert.equal(ui.find({ label: 'Fechar a fila' }), null)
     queue = { usableMb: 3072, entries: [entry, waits] }
     await ui.press({ label: 'Atualizar' })
-    assert.ok(ui.find({ text: 'Fila' }))
     assert.ok(ui.find({ text: 'Precisa de 6,0 GB, há 3,0 GB' }))
-    queue = { entries: [{ ...entry, listed: false }] }
+    await pressBlock(ui, 'Ver detalhes de Checking types')
+    assert.ok(ui.find({ text: 'Memória necessária' }))
+    await pressBlock(ui, 'Fechar a fila')
+    assert.equal(ui.find({ text: 'Precisa de 6,0 GB, há 3,0 GB' }), null)
+    queue = { usableMb: 3072, entries: [] }
     await ui.press({ label: 'Atualizar' })
-    assert.ok(ui.find({ text: 'Fila' }))
+    assert.ok(ui.find({ text: 'Vazia' }))
+    // One block holds the whole job, progress included, and its controls stay outside of it.
+    assert.equal(ui.find({ text: 'Comando' }), null)
+    await pressBlock(ui, 'Ver detalhes de Building')
+    assert.ok(ui.find({ text: 'Comando' }))
+    for (const block of ui.findAll({ type: 'ListItem' })) {
+      assert.ok(!/"type":"(Icon)?Button"/.test(JSON.stringify(block)))
+    }
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.warnings, [])
   } finally {

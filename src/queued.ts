@@ -17,9 +17,8 @@ export function queueOf(tickets: Ticket[], jobs: Job[], procs: Map<number, Proc>
   return {
     usableMb: memory && Math.max(0, memory.availableMb - memory.floorMb - growthMb(running)),
     entries: [...running, ...waiting].map((ticket) => {
-      const { pid, who, state, order, runningSince, expectedMs, currentMb } = ticket
-      const job = jobFor(ticket, jobs, procs)
-      const entry = { pid, who, state, title: job?.title ?? commandWords(ticket.command, ticket.cwd), listed: job !== undefined, usedMb: currentMb }
+      const { pid, who, state, order, runningSince, expectedMs, currentMb, reservedMb, command, cwd } = ticket
+      const entry = { pid, who, state, command, cwd, expectedMs, reservedMb, title: jobFor(ticket, jobs, procs)?.title ?? commandWords(command, cwd), usedMb: currentMb }
       if (state === 'running') {
         const since = runningSince ?? order
         return { ...entry, since, leftMs: expectedMs ? Math.max(0, expectedMs - (now - since)) : undefined }

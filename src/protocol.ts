@@ -71,7 +71,7 @@ export interface JobListing {
   readAt: number
   finishedCount?: number
   cleanupError?: string
-  /** Everything in the queue, also what is no job here: a command run without a log. */
+  /** Everything in the queue, also what is no job here (a command run without a log); empty when nothing is. */
   queue?: Queue
 }
 
@@ -81,14 +81,17 @@ export interface QueueEntry {
   /** Who asked for it: `Claude · core`. */
   who?: string
   state: 'running' | 'waiting'
-  /** It is one of the jobs, with a card of its own. */
-  listed?: boolean
+  command?: string
+  cwd?: string
   /** When it started, or when it arrived while it waits. */
   since: number
   /** How long it should still take; 0 when it is over its usual time. */
   leftMs?: number
-  /** What it uses now. */
+  /** How long it usually takes. */
+  expectedMs?: number
+  /** What it uses now, and what is set aside for it. */
   usedMb: number
+  reservedMb?: number
   /** Why it waits; none when it is about to start. */
   reason?: 'ahead' | 'self-alone' | 'alone' | 'cpu' | 'memory' | 'pressure'
   /** What it must find free. */

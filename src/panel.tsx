@@ -55,6 +55,11 @@ const cleared = atom<{ count: number; keys?: string[] } | null>(null)
 const confirming = atom('')
 const notice = atom<string | null>(null)
 
+/** Whether the queue's card is open; null leaves it to open while something waits. */
+const queueOpen = atom<boolean | null>('queueOpen', null, { persist: 'plugin' })
+/** The command of the queue whose details are open, by pid. */
+const queueEntry = atom(0)
+
 /** Conversations whose additional jobs the user opened in this panel. */
 const expanded = atom<string[]>([])
 
@@ -499,6 +504,7 @@ async function stop(job: Job): Promise<void> {
 function toggle(path: string, isOpen: boolean): void {
   onFrame(() => {
     set(open, isOpen ? path : '')
+    set(confirming, '')
     set(tail, null)
     if (isOpen) void loadTail(path)
   })
@@ -656,6 +662,7 @@ function Details({ job, now }: { job: Job; now: number }) {
     { label: running ? t('Início') : t('Quando'), value: running ? whenLocal(job.startedAt, now) : `${whenLocal(job.startedAt, now)} – ${clockLocal(job.modifiedAt)}` },
     ...(running ? [] : [{ label: t('Duração'), value: duration(job.modifiedAt - job.startedAt) }]),
     ...(job.expectedMs ? [{ label: t('Costuma levar'), value: about(job.expectedMs) }] : []),
+    ...(job.estimate?.basis ? [{ label: t('Previsão'), value: job.estimate.basis }] : []),
     ...(job.exitCode !== undefined
       ? [{ label: t('Código de saída'), value: job.exitCode, tone: job.status === 'failed' ? ('danger' as const) : job.status === 'passed' ? ('success' as const) : undefined }]
       : running
@@ -663,7 +670,7 @@ function Details({ job, now }: { job: Job; now: number }) {
         : [{ label: t('Código de saída'), value: t('desconhecido') }])
   ]
   return (
-    <Box paddingX="sm" paddingY="xs" gap="md">
+    <Box paddingX="sm" paddingY="sm" gap="md">
       <Separator />
       {command ? <Field label={t('Comando')}><CodeView code={command} language="bash" wrap maxHeight="sm" label={t('Comando')} /></Field> : null}
       <Grid columns={2} gap="sm">
@@ -671,7 +678,7 @@ function Details({ job, now }: { job: Job; now: number }) {
       </Grid>
       {job.steps.length > 0 ? <Field label={t('Etapas')}><Steps steps={job.steps} now={now} /></Field> : null}
       {output ? <Field label={t('Últimas linhas')}><CodeView code={output} wrap maxHeight="md" label={t('Últimas linhas')} /></Field> : null}
-      {running ? null : (
+      {running ? <StopControl job={job} /> : (
         <Row justify="end">
           <Button size="xs" variant="ghost" icon="close" tooltip={t('O log continua no disco')} onPress={() => void clear([job])}>
             {t('Tirar da lista')}
@@ -684,7 +691,14 @@ function Details({ job, now }: { job: Job; now: number }) {
 
 /** Stop is two presses: the first asks here, so a stray click does not kill a long build. */
 function StopControl({ job }: { job: Job }) {
-  if (job.pid === undefined || read(confirming) !== job.path) return null
+  if (job.pid === undefined) return null
+  if (read(confirming) !== job.path) {
+    return (
+      <Row justify="end">
+        <Button size="xs" variant="ghost" icon="stop" onPress={() => onFrame(() => set(confirming, job.path))}>{t('Parar')}</Button>
+      </Row>
+    )
+  }
   return (
     <Row justify="between" gap="sm" wrap>
       <Text size="xs" tone="danger">
@@ -763,12 +777,17 @@ function Pressable({ label, current, onPress, children }: { label: string; curre
   )
 }
 
+/** Which way a press goes. Not a button: the whole block around it answers the press. */
+function Chevron({ open: isOpen }: { open: boolean }) {
+  return <Box shrink={false}><Text size="xs" muted>{isOpen ? '▴' : '▾'}</Text></Box>
+}
+
 /** A job's name on a line of its own, and under it its kind in a badge, the rest muted and when it was. */
-function JobIdentity({ job, expanded, time }: { job: Job; expanded: boolean; time?: string }) {
+function JobIdentity({ job, time }: { job: Job; time?: string }) {
   const { kind, details } = jobOrigin(job)
   return (
     <Box grow minWidth={0} gap="none">
-      <Text size="sm" weight="semibold" truncate={!expanded}>{title(job)}</Text>
+      <Text size="sm" weight="semibold">{title(job)}</Text>
       <Box direction="row" justify="between" align="center" gap="xs">
         <Box direction="row" grow minWidth={0} align="center" gap="xs">
           {kind ? <Box shrink={false}><Badge>{kind}</Badge></Box> : null}
@@ -933,55 +952,50 @@ function RunningProgress({ job, now }: { job: Job; now: number }) {
   )
 }
 
-function RunningCard({ job, now, compact = false }: { job: Job; now: number; compact?: boolean }) {
+/** A job of a card: a press anywhere on it, bar included, opens or closes its details under it. */
+function JobBlock({ job, now, children }: { job: Job; now: number; children: OrcaNode }) {
+  const isOpen = read(open) === job.path
+  return (
+    <Box gap="none">
+      <Pressable label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: title(job) })} onPress={() => toggle(job.path, !isOpen)}>
+        <JobFrame tones={jobTones(job, now)}>
+          <Box direction="row" align="start" gap="xs" paddingX="xs">
+            <Box grow minWidth={0} gap="xs">{children}</Box>
+            <Chevron open={isOpen} />
+          </Box>
+        </JobFrame>
+      </Pressable>
+      {isOpen ? <Details job={job} now={now} /> : null}
+    </Box>
+  )
+}
+
+function RunningCard({ job, now }: { job: Job; now: number }) {
   const waiting = job.work === 'wait'
   const isOpen = read(open) === job.path
   const alert = warning(job, now)
   const counted = tallyText(job)
   // Red belongs to jobs that ended: a script can go on after one of its steps fails.
   const failing = jobHasFailures(job)
-  const tooltip = [title(job), job.session?.title, job.estimate?.basis, alert || job.lastLine].filter(Boolean).join(' · ')
   const since = <Text size="xs" muted>{job.queued ? `${t('Na fila')} ` : waiting ? `${t('Em espera')} · ` : `${t('Iniciou')} `}<RelativeTime at={job.queued?.since ?? job.startedAt} /></Text>
   return (
-    <JobFrame tones={jobTones(job, now)}>
-      <Box direction="row" align="start" gap="xs">
-        <Box grow minWidth={0}>
-          <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-            <JobIdentity job={job} expanded />
-          </Pressable>
-        </Box>
-        <Box direction="row" gap="none" shrink={false}>
-          {job.pid !== undefined && (!compact || isOpen) ? (
-            // Not an IconButton: Orca draws a border on every button with the danger tone.
-            <Pressable label={t('Parar')} onPress={() => onFrame(() => set(confirming, job.path))}>
-              <Text size="xs" tone="danger" weight="semibold">□</Text>
-            </Pressable>
-          ) : null}
-          <IconButton icon={isOpen ? 'collapse' : 'expand'} label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: title(job) })} tooltip={tooltip} size="xs" onPress={() => toggle(job.path, !isOpen)} />
-        </Box>
-      </Box>
-      {/* A second target, so the progress lights up under the pointer too: the buttons above cannot be inside one. */}
-      <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-        {job.queued ? (
-          <Text size="xs" muted>
-            {job.queued.behind ? t('Atrás de: {job}', { job: job.queued.behind }) : t('Esperando memória livre')}
-            {job.queued.leftMs ? ` · ${t('falta {time}', { time: about(job.queued.leftMs) })}` : ''}
-          </Text>
-        ) : <RunningProgress job={job} now={now} />}
-        {failing ? <Text size="xs" tone="warning" weight="medium">{t('Já teve falha, mas continua rodando')}</Text> : null}
-        {counted ? <Text size="xs" muted truncate={!isOpen}>{counted}</Text> : null}
-        {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
-        {since}
-      </Pressable>
-      <Box paddingX="sm" gap="xs">
-        <StopControl job={job} />
-      </Box>
-      {isOpen ? <Details job={job} now={now} /> : null}
-    </JobFrame>
+    <JobBlock job={job} now={now}>
+      <JobIdentity job={job} />
+      {job.queued ? (
+        <Text size="xs" muted>
+          {job.queued.behind ? t('Atrás de: {job}', { job: job.queued.behind }) : t('Esperando memória livre')}
+          {job.queued.leftMs ? ` · ${t('falta {time}', { time: about(job.queued.leftMs) })}` : ''}
+        </Text>
+      ) : <RunningProgress job={job} now={now} />}
+      {failing ? <Text size="xs" tone="warning" weight="medium">{t('Já teve falha, mas continua rodando')}</Text> : null}
+      {counted ? <Text size="xs" muted truncate={!isOpen}>{counted}</Text> : null}
+      {alert ? <Text size="xs" tone="warning">{alert}</Text> : null}
+      {since}
+    </JobBlock>
   )
 }
 
-// The word and tooltip identify the state without relying on colour.
+// The word identifies the state without relying on colour.
 const STATE: Record<Exclude<JobStatus, 'running'>, { tone?: Tone; label: Message; short?: Message }> = {
   passed: { tone: 'success', label: 'Passou' },
   failed: { tone: 'danger', label: 'Falhou' },
@@ -991,56 +1005,32 @@ const STATE: Record<Exclude<JobStatus, 'running'>, { tone?: Tone; label: Message
 }
 
 function JobRow({ job, now }: { job: Job; now: number }) {
-  if (job.status === 'running') return <RunningCard job={job} now={now} compact />
+  if (job.status === 'running') return <RunningCard job={job} now={now} />
 
   const isOpen = read(open) === job.path
   const { label, short } = STATE[job.status]
   const tone = jobTone(job, now)
   const outcome = outcomeOf(job, t(short ?? label), tone)
-  const statusLabel = t(label)
   const time = agoLocal(job.modifiedAt, now)
-  const elapsed = duration(job.modifiedAt - job.startedAt)
   const failed = job.status === 'failed'
   const reason = failed && job.ceilingMb ? t('Encerrado ao chegar a {size} GB de memória, para não travar o computador', { size: (job.ceilingMb / 1024).toFixed(1) }) : failed ? job.reason ?? (job.exitCode === undefined ? '' : `${t('Código de saída')} ${job.exitCode}`) : ''
-  const counted = tallyText(job)
-  const { agent, metadata } = jobOrigin(job)
-  const summary = [
-    title(job),
-    job.session?.title,
-    job.session?.label ?? agent.name,
-    job.cwd ?? metadata,
-    `${statusLabel} · ${time} · ${t('Duração').toLowerCase()} ${elapsed}`,
-    counted,
-    reason
-  ].filter(Boolean).join(' · ')
-
   return (
-    <JobFrame tones={jobTones(job, now)}>
-      <Box direction="row" align="start" gap="xs">
-        <Box grow minWidth={0}>
-          <Pressable label={title(job)} onPress={() => toggle(job.path, !isOpen)}>
-            {isOpen ? (
-              <Box gap="xs">
-                <JobIdentity job={job} expanded time={time} />
-                <JobResult job={job} label={t(short ?? label)} tone={tone} reason={reason} />
-              </Box>
-            ) : (
-              <Box gap="none">
-                <Text size="sm" weight="semibold" truncate>{title(job)}</Text>
-                <Box direction="row" justify="between" align="center" gap="xs">
-                  <Text size="xs" weight="medium" tone={outcome.tone} muted={!outcome.tone} truncate>{outcome.text}</Text>
-                  <Box shrink={false}><Text size="xs" muted>{time}</Text></Box>
-                </Box>
-              </Box>
-            )}
-          </Pressable>
+    <JobBlock job={job} now={now}>
+      {isOpen ? (
+        <Box gap="xs">
+          <JobIdentity job={job} time={time} />
+          <JobResult job={job} label={t(short ?? label)} tone={tone} reason={reason} />
         </Box>
-        <Box shrink={false}>
-          <IconButton icon={isOpen ? 'collapse' : 'expand'} label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: title(job) })} tooltip={summary} size="xs" onPress={() => toggle(job.path, !isOpen)} />
+      ) : (
+        <Box gap="none">
+          <Text size="sm" weight="semibold" truncate>{title(job)}</Text>
+          <Box direction="row" justify="between" align="center" gap="xs">
+            <Text size="xs" weight="medium" tone={outcome.tone} muted={!outcome.tone} truncate>{outcome.text}</Text>
+            <Box shrink={false}><Text size="xs" muted>{time}</Text></Box>
+          </Box>
         </Box>
-      </Box>
-      {isOpen ? <Details job={job} now={now} /> : null}
-    </JobFrame>
+      )}
+    </JobBlock>
   )
 }
 
@@ -1097,22 +1087,21 @@ function conversations(list: Job[]): Group[] {
 }
 
 /** The heading of a group of cards: its colour, its name and how many there are. */
-function SectionTitle({ label, count, tone, aside }: { label: string; count: number; tone?: Tone; aside?: string }) {
+function SectionTitle({ label, count, tone }: { label: string; count: number; tone?: Tone }) {
   return (
     <Row justify="between" gap="sm">
       <Row gap="xs">
         <Text size="xs" tone={tone} muted={!tone}>●</Text>
         <Text size="sm" weight="semibold">{label}</Text>
-        {aside ? <Text size="xs" muted>{aside}</Text> : null}
       </Row>
       <Badge>{String(count)}</Badge>
     </Row>
   )
 }
 
-/** One card: whatever belongs to a task stays inside its border. */
+/** One card: whatever belongs to a task stays inside its border. No margin of its own, so all of it answers a press. */
 function Wrapper({ children }: { children: OrcaNode }) {
-  return <Box background="card" border radius="lg" padding="sm" gap="sm">{children}</Box>
+  return <Box background="card" border radius="lg" gap="none">{children}</Box>
 }
 
 /** A task with all its jobs in one card: its name and agent, what runs, and the ended ones when opened. */
@@ -1143,39 +1132,44 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
   ]
   const shown = additionalCount > 0 ? [...failed, ...finished].slice(0, shownCount).map((job) => <JobRow job={job} now={now} />) : []
   const updated = Math.max(...list.map((job) => job.modifiedAt))
+  const label = t(isExpanded ? 'Fechar {title}' : 'Abrir {title}', { title: group.title })
+  const more = <Text size="xs" weight="medium">{isExpanded ? t('Ver menos') : t(additionalCount === 1 ? 'Ver mais 1 job' : 'Ver mais {count} jobs', { count: additionalCount })}</Text>
+  // With nothing hidden, the name opens the details of the first job, or closes the one that is open.
+  const first = list.find((job) => job.path === read(open)) ?? running[0] ?? ended[0] ?? waiting[0]
+  const press = additionalCount > 0 ? toggleJobs : first ? () => toggle(first.path, read(open) !== first.path) : undefined
+  // Closed and with nothing running, the card is one block; otherwise the way to the other jobs is at its end.
+  const folded = active.length === 0 && shown.length === 0
   return (
     <Wrapper>
-      <Box gap="xs">
-        <Box direction="row" align="start" justify="between" gap="xs">
-          <Box grow minWidth={0}>
-            <Pressable label={group.title} onPress={additionalCount > 0 ? toggleJobs : undefined}>
-              <Text weight="semibold">{group.title}</Text>
-              {agentJob ? (
-                <AgentLine job={agentJob} detail={agentJob.session?.label.split(' · ')[1]} />
-              ) : list[0] ? <AgentLine job={list[0]} name={group.from} /> : null}
-            </Pressable>
+      <Pressable label={label} onPress={press}>
+        <Box paddingX="xs" paddingY="xs" gap="xs">
+          <Box direction="row" align="start" justify="between" gap="xs">
+            <Box grow minWidth={0}><Text weight="semibold">{group.title}</Text></Box>
+            <Chevron open={additionalCount > 0 ? isExpanded : first !== undefined && read(open) === first.path} />
           </Box>
-          <Box direction="row" gap="none" shrink={false}>
-            {!browsingHistory && list.some((job) => job.status !== 'running') ? (
-              <IconButton icon="delete" label={t('Limpar {title}', { title: group.title })} tooltip={t('Limpar os terminados desta conversa')} size="xs" onPress={() => void clear(list)} />
-            ) : null}
-            {additionalCount > 0 ? (
-              <IconButton icon={isExpanded ? 'collapse' : 'expand'} label={t(isExpanded ? 'Fechar {title}' : 'Abrir {title}', { title: group.title })} tooltip={t(isExpanded ? 'Fechar' : 'Abrir')} size="xs" onPress={toggleJobs} />
-            ) : null}
+          {agentJob ? (
+            <AgentLine job={agentJob} detail={agentJob.session?.label.split(' · ')[1]} />
+          ) : list[0] ? <AgentLine job={list[0]} name={group.from} /> : null}
+          <Box direction="row" justify="between" align="center" gap="xs">
+            <Counts list={list} brief />
+            {/* What runs says when it started. */}
+            {active.length ? null : <Text size="xs" muted>{t('Atualizado {time}', { time: agoLocal(updated, now) })}</Text>}
           </Box>
+          {folded ? more : null}
         </Box>
-        <Box direction="row" justify="between" align="center" gap="xs" paddingX="sm">
-          <Counts list={list} brief />
-          {/* What runs says when it started. */}
-          {active.length ? null : <Text size="xs" muted>{t('Atualizado {time}', { time: agoLocal(updated, now) })}</Text>}
+      </Pressable>
+      {[...active, ...shown].map((row) => <Box gap="none"><Separator />{row}</Box>)}
+      {additionalCount > 0 && !folded ? (
+        <Box gap="none">
+          <Separator />
+          <Pressable label={label} onPress={toggleJobs}>
+            <Box direction="row" justify="between" align="center" gap="xs" paddingX="xs">{more}<Chevron open={isExpanded} /></Box>
+          </Pressable>
         </Box>
-      </Box>
-      {[...active, ...shown].map((row) => <Stack gap="sm"><Separator />{row}</Stack>)}
-      {additionalCount > 0 ? (
-        <Box direction="row">
-          <Button size="xs" variant="ghost" onPress={toggleJobs}>
-            {isExpanded ? t('Ver menos') : t(additionalCount === 1 ? 'Ver mais 1 job' : 'Ver mais {count} jobs', { count: additionalCount })}
-          </Button>
+      ) : null}
+      {isExpanded && additionalCount > 0 && !browsingHistory ? (
+        <Box direction="row" justify="end" paddingX="sm" paddingY="xs">
+          <Button size="xs" variant="ghost" icon="delete" tooltip={t('Limpar os terminados desta conversa')} onPress={() => void clear(list)}>{t('Limpar terminados')}</Button>
         </Box>
       ) : null}
     </Wrapper>
@@ -1399,45 +1393,83 @@ function whyQueued({ reason, needMb = 0 }: QueueEntry, usableMb = 0): string {
   return reason === 'memory' ? t('Precisa de {need} GB, há {free} GB', { need: gigabytes(needMb), free: gigabytes(usableMb) }) : t(WHY[reason])
 }
 
+/** A command of the queue: a press anywhere on it shows what it runs, where and what is set aside for it. */
 function QueueRow({ entry, place, usableMb }: { entry: QueueEntry; place: number; usableMb?: number }) {
   const active = entry.state === 'running'
+  const isOpen = read(queueEntry) === entry.pid
   const detail = active ? entry.usedMb > 0 ? t('usa {size} GB', { size: gigabytes(entry.usedMb) }) : '' : whyQueued(entry, usableMb)
   const left = entry.leftMs === undefined ? '' : entry.leftMs > 0 ? t('falta {time}', { time: about(entry.leftMs) }) : t('Passou do previsto')
+  const kept = active ? entry.reservedMb : entry.needMb
+  const facts = [
+    ...(entry.cwd ? [{ label: t('Pasta'), value: entry.cwd.split('/').slice(-2).join('/') }] : []),
+    { label: t(active ? 'Início' : 'Na fila desde'), value: clockLocal(entry.since) },
+    ...(kept ? [{ label: t(active ? 'Memória reservada' : 'Memória necessária'), value: `${gigabytes(kept)} GB` }] : []),
+    ...(entry.expectedMs ? [{ label: t('Costuma levar'), value: about(entry.expectedMs) }] : [])
+  ]
   return (
-    <Box direction="row" align="start" gap="xs">
-      <StatusMark mark={active ? '●' : String(place)} tone={active ? 'accent' : undefined} />
-      <Box grow minWidth={0} gap="none">
-        <Box direction="row" justify="between" align="start" gap="xs">
-          <Text size="xs" weight="medium">{entry.title}</Text>
-          <Box shrink={false}><Text size="xs" muted>{left || <RelativeTime at={entry.since} />}</Text></Box>
+    <Box gap="none">
+      <Pressable label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: entry.title })} onPress={() => onFrame(() => set(queueEntry, isOpen ? 0 : entry.pid))}>
+        <Box direction="row" align="start" gap="xs">
+          <StatusMark mark={active ? '●' : String(place)} tone={active ? 'accent' : undefined} />
+          <Box grow minWidth={0} gap="none">
+            <Box direction="row" justify="between" align="start" gap="xs">
+              <Box grow minWidth={0}><Text size="xs" weight="medium">{entry.title}</Text></Box>
+              <Box shrink={false}><Text size="xs" muted>{left || <RelativeTime at={entry.since} />}</Text></Box>
+              <Chevron open={isOpen} />
+            </Box>
+            {/* The reason on its own line: beside a long project name it would be cut. */}
+            {entry.who ? <Text size="xs" muted truncate>{entry.who}</Text> : null}
+            {detail ? <Text size="xs" muted>{detail}</Text> : null}
+          </Box>
         </Box>
-        {/* The reason on its own line: beside a long project name it would be cut. */}
-        {entry.who ? <Text size="xs" muted truncate>{active && detail ? `${entry.who} · ${detail}` : entry.who}</Text> : null}
-        {detail && !(active && entry.who) ? <Text size="xs" muted>{detail}</Text> : null}
-      </Box>
+      </Pressable>
+      {isOpen ? (
+        <Box paddingX="sm" paddingY="sm" gap="md">
+          {entry.command ? <Field label={t('Comando')}><CodeView code={entry.command} language="bash" wrap maxHeight="sm" label={t('Comando')} /></Field> : null}
+          <Grid columns={2} gap="sm">
+            {facts.map(({ label, value }) => <Field label={label}><Text size="sm">{value}</Text></Field>)}
+          </Grid>
+        </Box>
+      ) : null}
     </Box>
   )
 }
 
-/** Whether the queue says more than the cards below: something waits, or runs without a card. */
-const hasQueue = (queue?: Queue): queue is Queue => queue !== undefined && queue.entries.some(({ state, listed }) => state === 'waiting' || !listed)
-
-/** Every heavy command of this user in the queue: what runs, then what waits, by its place. */
+/** Every heavy command of this user in the queue, in one card that is always there and opens with a press. */
 function QueueSection({ queue }: { queue: Queue }) {
   const active = queue.entries.filter(({ state }) => state === 'running').length
+  const waits = queue.entries.length - active
+  const isOpen = read(queueOpen) ?? waits > 0
+  const summary = [active ? `${active} ${t('rodando')}` : '', waits ? `${waits} ${t('na fila')}` : ''].filter(Boolean).join(' · ')
   return (
-    <Stack gap="sm">
-      <SectionTitle label={t('Fila')} tone="warning" count={queue.entries.length}
-        aside={queue.usableMb === undefined ? undefined : t('{size} GB livres', { size: gigabytes(queue.usableMb) })} />
-      <Wrapper>
-        {queue.entries.map((entry, index) => (
-          <Stack gap="sm">
-            {index > 0 ? <Separator /> : null}
-            <QueueRow entry={entry} place={index - active + 1} usableMb={queue.usableMb} />
-          </Stack>
-        ))}
-      </Wrapper>
-    </Stack>
+    <Wrapper>
+      <Pressable label={t(isOpen ? 'Fechar a fila' : 'Ver a fila')} onPress={() => onFrame(() => set(queueOpen, !isOpen))}>
+        <Box paddingX="xs" paddingY="xs" gap="xs">
+          <Row justify="between" gap="sm">
+            <Row gap="xs">
+              <Text size="xs" tone={waits ? 'warning' : active ? 'accent' : undefined} muted={!waits && !active}>●</Text>
+              <Text size="sm" weight="semibold">{t('Fila')}</Text>
+            </Row>
+            <Chevron open={isOpen} />
+          </Row>
+          <Row justify="between" gap="sm">
+            <Text size="xs" muted>{summary || t('Vazia')}</Text>
+            {queue.usableMb === undefined ? null : <Text size="xs" muted>{t('{size} GB livres', { size: gigabytes(queue.usableMb) })}</Text>}
+          </Row>
+        </Box>
+      </Pressable>
+      {!isOpen ? null : queue.entries.length ? queue.entries.map((entry, index) => (
+        <Box gap="none">
+          <Separator />
+          <QueueRow entry={entry} place={index - active + 1} usableMb={queue.usableMb} />
+        </Box>
+      )) : (
+        <Box gap="none">
+          <Separator />
+          <Box padding="sm"><Text size="xs" muted>{t('Os comandos pesados esperam a vez aqui, um de cada vez ou até caberem na memória.')}</Text></Box>
+        </Box>
+      )}
+    </Wrapper>
   )
 }
 
@@ -1528,7 +1560,7 @@ export default function Panel() {
           maxLength={240} value={read(query)} onChange={queueSearch} onSubmit={() => void refresh()} />
       </Box>
       <Notices problem={problem} cleanup={state?.answer.cleanupError} />
-      {hasQueue(state?.answer.queue) ? <QueueSection queue={state.answer.queue} /> : null}
+      {state?.answer.queue ? <QueueSection queue={state.answer.queue} /> : null}
       <Sliding>
         {current === null ? (
           problem ? null : <Skeleton shape="block" label={t('Lendo os jobs')} />

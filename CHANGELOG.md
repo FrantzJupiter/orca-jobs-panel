@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.0 - 2026-12-30
+
+- A press anywhere on a task or a job opens or closes it: its bar, its progress and its margins included, not only
+  its name and a small arrow.
+- The queue is a card that is always there and opens with a press. It says how many commands run and wait and the
+  memory free, and each command opens to what it runs, its folder, its memory and how long it usually takes.
+- Stopping a job and clearing a task's finished jobs moved inside what opens, so a stray press does not reach them.
+
 ## 0.14.0 - 2026-12-30
 
 - The queue has a section of its own while something is in it: what runs with its memory and time left, then what

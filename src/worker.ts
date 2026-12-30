@@ -396,7 +396,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     describeJobs(jobs, agents, ownNames)
     const tickets = readTickets()
     markQueued(visible, tickets, procs, now)
-    const queue = tickets.length ? queueOf(tickets, visible, procs, readMemory(), cpus().length, now) : undefined
+    const queue = queueOf(tickets, visible, procs, readMemory(), cpus().length, now)
     // A run stopped from the panel whose script wrote no end line: it was cancelled, it did not stall.
     for (const job of visible) {
       if (cancelled.has(job.path) && (job.status === 'running' || job.status === 'idle') && (job.pid === undefined || !alive(job.pid, job.startedAt))) {
