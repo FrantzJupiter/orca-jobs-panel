@@ -1,7 +1,7 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import { JobHistory } from './history'
 import * as panel from './panel'
-import type { HistoryListing, Job, Session, UsageLine } from './protocol'
+import type { HistoryListing, Job, Queue, Session, UsageLine } from './protocol'
 
 const now = Date.now()
 const alpha = { id: 'a', label: 'Claude · Loja', title: 'Carrinho', agent: 'claude' } satisfies Session
@@ -349,6 +349,33 @@ test('a refresh button turns while it reads and then says how it went', async ()
     assert.ok(!icons().includes('warning'))
     assert.ok(ui.find({ type: 'Callout' }))
     assert.deepEqual(ui.errors, [])
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('a task is one card under its state, and the queue shows only what the cards do not say', async () => {
+  const running: Job = { ...finished('Building', alpha), status: 'running', modifiedAt: now }
+  const entry = { pid: 1, title: 'Building', state: 'running', listed: true, since: now, usedMb: 900 } as const
+  const waits = { pid: 2, title: 'Checking types', who: 'Codex · Loja', state: 'waiting', since: now, usedMb: 0, reason: 'memory', needMb: 6144 } as const
+  let queue: Queue = { usableMb: 3072, entries: [entry] }
+  const ui = await mount(panel, { locale: 'pt-BR', host: mockHost({ settings: { animations: false }, requests: {
+    'jobs.locale': { ok: true },
+    'jobs.list': () => ({ jobs: [running, finished('Specs', beta)], dirs: ['/logs'], readAt: now, finishedCount: 1, queue })
+  } }) })
+  try {
+    assert.ok(ui.find({ text: 'Em andamento' }))
+    assert.ok(ui.find({ text: 'Terminadas' }))
+    assert.equal(ui.find({ text: 'Fila' }), null)
+    queue = { usableMb: 3072, entries: [entry, waits] }
+    await ui.press({ label: 'Atualizar' })
+    assert.ok(ui.find({ text: 'Fila' }))
+    assert.ok(ui.find({ text: 'Precisa de 6,0 GB, há 3,0 GB' }))
+    queue = { entries: [{ ...entry, listed: false }] }
+    await ui.press({ label: 'Atualizar' })
+    assert.ok(ui.find({ text: 'Fila' }))
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
   } finally {
     await ui.unmount()
   }

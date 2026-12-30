@@ -4,6 +4,8 @@
 
 - The queue has a section of its own while something is in it: what runs with its memory and time left, then what
   waits, by its place, with who asked for it and why it waits. Commands run without a log are there too.
+- Each task is one card with its jobs, their progress and their details inside, under `In progress` or `Done` with
+  how many there are. Names of tasks and of running jobs are no longer cut.
 
 ## 0.13.10 - 2026-12-30
 

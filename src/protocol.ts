@@ -81,6 +81,8 @@ export interface QueueEntry {
   /** Who asked for it: `Claude · core`. */
   who?: string
   state: 'running' | 'waiting'
+  /** It is one of the jobs, with a card of its own. */
+  listed?: boolean
   /** When it started, or when it arrived while it waits. */
   since: number
   /** How long it should still take; 0 when it is over its usual time. */
