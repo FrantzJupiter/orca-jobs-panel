@@ -31,7 +31,9 @@ declare module 'orca' {
      *  whole animation, since Orca takes 120 from a panel every 10 s. */
     'jobs.beats': { input: { at: number[] }; output: { ok: true } }
     /** How much of each agent's plan is used, read at most every few minutes. */
-    'usage.get': { output: { lines: UsageLine[] } }
+    'usage.get': { output: UsageReading }
+    /** The same, read now. `failed` when nothing could be read: the lines are then the last ones known. */
+    'usage.refresh': { output: UsageReading & { failed: boolean } }
   }
   interface PluginPanelEvents {
     /** Posted after a watched log is written, created or removed, and every few seconds while a job runs. */
@@ -53,6 +55,12 @@ export interface UsageLine {
   name: string
   agent: 'claude' | 'codex' | 'other'
   windows: UsageWindow[]
+  /** When its limits were last read: Orca asks each provider at its own pace. */
+  readAt?: number
+}
+
+export interface UsageReading {
+  lines: UsageLine[]
 }
 
 export type JobFilter = 'all' | 'running' | 'failed' | 'completed'

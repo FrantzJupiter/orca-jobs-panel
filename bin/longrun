@@ -1133,7 +1133,8 @@ function orcaUsage(answer2) {
       if (!isRecord3(window) || typeof window.usedPercent !== "number") return [];
       return [{ kind, used: percent(window.usedPercent), ...typeof window.resetsAt === "number" ? { resetsAt: window.resetsAt } : {} }];
     });
-    return windows.length ? [{ id, name, agent: id === "claude" || id === "codex" ? id : "other", windows }] : [];
+    const readAt = typeof provider.updatedAt === "number" && provider.updatedAt > 0 ? { readAt: provider.updatedAt } : {};
+    return windows.length ? [{ id, name, agent: id === "claude" || id === "codex" ? id : "other", windows, ...readAt }] : [];
   });
 }
 function orcaCommand(platform = process.platform, exists = import_node_fs10.existsSync) {

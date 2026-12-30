@@ -30,7 +30,8 @@ export function orcaUsage(answer: unknown): UsageLine[] {
       if (!isRecord(window) || typeof window.usedPercent !== 'number') return []
       return [{ kind, used: percent(window.usedPercent), ...(typeof window.resetsAt === 'number' ? { resetsAt: window.resetsAt } : {}) }]
     })
-    return windows.length ? [{ id, name, agent: id === 'claude' || id === 'codex' ? id : 'other', windows }] : []
+    const readAt = typeof provider.updatedAt === 'number' && provider.updatedAt > 0 ? { readAt: provider.updatedAt } : {}
+    return windows.length ? [{ id, name, agent: id === 'claude' || id === 'codex' ? id : 'other', windows, ...readAt }] : []
   })
 }
 
@@ -80,5 +81,6 @@ export async function readUsage(read: typeof readUsageJson = readUsageJson): Pro
   const orca = await read(orcaCommand(), ['account', 'list', '--json']).then(orcaUsage, () => [])
   if (orca.some((line) => line.id === 'antigravity')) return orca
   const antigravity = await read('agy', ['-p', '/usage', '--output-format', 'json', '--print-timeout', '20s']).then(antigravityUsage, () => [])
-  return [...orca, ...antigravity]
+  const readAt = Date.now()
+  return [...orca, ...antigravity.map((line) => ({ ...line, readAt }))]
 }

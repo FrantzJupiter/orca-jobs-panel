@@ -77,6 +77,11 @@ const usage = atom<UsageLine[] | null>(null)
 const usageShown = atom('usage', true, { persist: 'plugin' })
 let usageTimer: ReturnType<typeof setInterval> | undefined
 
+/** What a pressed refresh button shows, until it goes back to its icon. */
+type Refreshing = 'idle' | 'busy' | 'done' | 'failed'
+const jobsRefresh = atom<Refreshing>('idle')
+const usageRefresh = atom<Refreshing>('idle')
+
 /** Conversations whose whole name is shown, by id. */
 const named = atom<string[]>([])
 
@@ -89,6 +94,9 @@ const SLOW_FACTOR = 2
 const RETRIES = 3
 const RETRY_MS = 1_500
 const SEARCH_DELAY_MS = 180
+/** A pressed refresh button turns for at least `busy`, or a quick read would look like nothing happened, and
+ *  then shows how it went for `result`. */
+const REFRESH_MS = { busy: 500, result: 1_000 }
 /** Opening and closing show the first few jobs one after another; the rest go with the last. */
 const CASCADE_ROWS = 6
 /** How long a job that ended stays in sight before it folds. */
@@ -405,16 +413,37 @@ async function refresh(): Promise<void> {
   }
 }
 
-async function loadUsage(): Promise<void> {
-  if (!read(usageShown)) return
+async function loadUsage(now = false): Promise<boolean> {
+  if (!read(usageShown)) return true
   try {
-    const { lines } = await plugin.request('usage.get')
+    const { lines, failed } = now ? await plugin.request('usage.refresh') : { ...await plugin.request('usage.get'), failed: false }
     await calm()
     set(usage, lines)
+    return !failed
   } catch {
     // Kept as it was; the next reading may work.
+    return false
   }
 }
+
+/** Runs the reading a refresh button asks for, and shows on the button that it runs and how it went. */
+async function pressRefresh(state: typeof jobsRefresh, load: () => Promise<boolean>): Promise<void> {
+  if (read(state) === 'busy') return
+  set(state, 'busy')
+  const [worked] = await Promise.all([load(), pause(REFRESH_MS.busy)])
+  const result = worked ? 'done' : 'failed'
+  set(state, result)
+  await pause(REFRESH_MS.result)
+  if (read(state) === result) set(state, 'idle')
+}
+
+const refreshJobs = () => pressRefresh(jobsRefresh, async () => {
+  // The old problem goes away while it tries again: the same one coming back is then seen as new.
+  set(error, null)
+  await refresh()
+  return read(error) === null
+})
+const refreshUsage = () => pressRefresh(usageRefresh, () => loadUsage(true))
 
 async function loadTail(path: string): Promise<void> {
   try {
@@ -1229,6 +1258,8 @@ const RING_STEP = 2
 const LOW_LEFT = 20
 const EMPTY_LEFT = 5
 const RING_PX = 20
+/** An `xs` icon button, so the spinner in its place moves nothing. */
+const REFRESH_PX = 24
 /** How the width is split: a weekly reset also names its day. */
 const SHARES = { name: 24, '5h': 33, week: 43, month: 43 } as const
 
@@ -1290,10 +1321,25 @@ function UsageTable({ lines }: { lines: UsageLine[] }) {
   )
 }
 
+function RefreshButton({ state, label, tooltip, onPress }: { state: Refreshing; label: string; tooltip: string; onPress: () => void }) {
+  if (state === 'busy') {
+    return (
+      <Box width={REFRESH_PX} height={REFRESH_PX} align="center" justify="center" shrink={false}>
+        <Spinner label={t('Atualizando')} labelHidden />
+      </Box>
+    )
+  }
+  if (state === 'done') return <IconButton icon="check" tone="success" label={label} tooltip={t('Atualizado')} size="xs" onPress={onPress} />
+  if (state === 'failed') return <IconButton icon="warning" tone="danger" label={label} tooltip={t('Não consegui atualizar')} size="xs" onPress={onPress} />
+  return <IconButton icon="refresh" label={label} tooltip={tooltip} size="xs" onPress={onPress} />
+}
+
 function Usage() {
   const shown = read(usageShown)
   const lines = read(usage)
   const label = t(shown ? 'Esconder o uso' : 'Mostrar o uso')
+  // The oldest one: the others are at least as recent.
+  const times = (lines ?? []).flatMap(({ readAt }) => readAt === undefined ? [] : [readAt])
   const change = () => onFrame(() => {
     set(usageShown, !shown)
     if (!shown) void loadUsage()
@@ -1302,7 +1348,11 @@ function Usage() {
     <Box gap="xs">
       <Row justify="between" gap="sm">
         <Text size="xs" muted weight="semibold">{t('Limite restante').toLocaleUpperCase(env.locale)}</Text>
-        <IconButton icon={shown ? 'collapse' : 'expand'} label={label} tooltip={label} size="xs" onPress={change} />
+        <Row gap="none">
+          {shown ? <RefreshButton state={read(usageRefresh)} label={t('Atualizar os limites')} onPress={() => void refreshUsage()}
+            tooltip={times.length ? t('Atualizar os limites (lidos às {time})', { time: clockLocal(Math.min(...times)) }) : t('Atualizar os limites')} /> : null}
+          <IconButton icon={shown ? 'collapse' : 'expand'} label={label} tooltip={label} size="xs" onPress={change} />
+        </Row>
       </Row>
       {!shown ? null : lines === null ? <Skeleton shape="text" lines={2} label={t('Lendo o uso')} />
         : lines.length === 0 ? <Text size="xs" muted>{t('Nenhum plano pôde ser lido.')}</Text>
@@ -1359,7 +1409,8 @@ export default function Panel() {
         <Row justify="between" gap="sm">
           <Text size="xs" muted weight="semibold">{t('Atividade dos agentes').toLocaleUpperCase(env.locale)}</Text>
           <Row gap="none">
-            <IconButton icon="refresh" label={t('Atualizar')} tooltip={at ? t('Atualizar (lido às {time})', { time: clockLocal(at) }) : t('Atualizar')} size="xs" onPress={() => void refresh()} />
+            <RefreshButton state={read(jobsRefresh)} label={t('Atualizar')} onPress={() => void refreshJobs()}
+              tooltip={at ? t('Atualizar (lido às {time})', { time: clockLocal(at) }) : t('Atualizar')} />
             <IconButton icon="delete" label={t('Limpar terminados')} tooltip={t('Limpar todos os terminados')} size="xs" disabled={totalFinished === 0} onPress={() => void clear()} />
           </Row>
         </Row>

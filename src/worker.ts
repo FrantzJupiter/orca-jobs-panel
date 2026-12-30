@@ -26,6 +26,8 @@ const KEPT = 10
 const DAY_MS = 24 * 60 * 60_000
 /** How long durations are kept after the last run: one that never repeated is no norm worth keeping. */
 const HISTORY_MS = { repeated: 30 * DAY_MS, once: 7 * DAY_MS }
+/** Orca refuses a stored value over 256 KB: the durations stay well under it. */
+const HISTORY_MAX_BYTES = 200 * 1024
 /** v2: one entry per run, so a finished log is never part of its own estimate. */
 const HISTORY_KEY = 'runs-v2'
 /** Process jobs that ended, kept so the panel still lists them: a process leaves no log behind. */
@@ -75,11 +77,24 @@ let cleanupTimer: ReturnType<typeof setInterval> | undefined
 /** When a remembered run started, from its `runKey`. */
 const ranAt = ({ run }: PastRun) => Number(run.slice(run.lastIndexOf('@') + 1)) || 0
 
-/** The history without the commands nobody runs any more: all of it is read on every read. */
-export function withoutStale(history: History, now: number): History {
-  return Object.fromEntries(
-    Object.entries(history).filter(([, runs]) => runs.some((run) => now - ranAt(run) < (runs.length > 1 ? HISTORY_MS.repeated : HISTORY_MS.once)))
-  )
+/**
+ * The history without the commands nobody runs any more: all of it is read on every read. Past
+ * `maxBytes`, the ones that ran only once go first, then the ones that ran longest ago.
+ */
+export function withoutStale(history: History, now: number, maxBytes = HISTORY_MAX_BYTES): History {
+  const recent = Object.entries(history)
+    .map(([family, runs]) => ({ family, runs, repeated: runs.length > 1, at: Math.max(0, ...runs.map(ranAt)) }))
+    .filter(({ repeated, at }) => now - at < (repeated ? HISTORY_MS.repeated : HISTORY_MS.once))
+    .sort((a, b) => Number(b.repeated) - Number(a.repeated) || b.at - a.at)
+  const kept = new Set<string>()
+  let left = maxBytes - 2
+  for (const { family, runs } of recent) {
+    // The key, its colon, the runs and a comma.
+    left -= Buffer.byteLength(JSON.stringify(family)) + Buffer.byteLength(JSON.stringify(runs)) + 2
+    if (left < 0) break
+    kept.add(family)
+  }
+  return Object.fromEntries(Object.entries(history).filter(([family]) => kept.has(family)))
 }
 
 function uniqueByPath(jobs: Job[]): Job[] {
@@ -183,7 +198,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       dirty = true
     }
-    if (dirty) await store(HISTORY_KEY, withoutStale(history, Date.now()))
+    if (!dirty) return
+    try {
+      await store(HISTORY_KEY, withoutStale(history, Date.now()))
+    } catch (cause) {
+      // Without the durations the panel loses estimates, never the list.
+      console.warn(`durations not saved: ${cause instanceof Error ? cause.message : String(cause)}`)
+    }
   }
 
   // Opt-in: the user supplies a cleanup script relative to each workspace. A workspace that
@@ -452,18 +473,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     return beats
   })
   let usage: { lines: UsageLine[]; readAt: number } | undefined
-  let usageRead: Promise<{ lines: UsageLine[] }> | undefined
-  orca.panels.handle('usage.get', () => {
-    if (usage && Date.now() - usage.readAt < USAGE_FRESH_MS) return Promise.resolve({ lines: usage.lines })
+  let usageRead: Promise<{ lines: UsageLine[]; failed: boolean }> | undefined
+  const readUsageNow = () => {
     usageRead ??= readUsage().then((lines) => {
       // A reading that failed whole keeps the last one, and is tried again at the next request.
       if (lines.length) usage = { lines, readAt: Date.now() }
-      return { lines: usage?.lines ?? [] }
+      return { lines: usage?.lines ?? [], failed: lines.length === 0 }
     }).finally(() => {
       usageRead = undefined
     })
     return usageRead
+  }
+  orca.panels.handle('usage.get', async () => {
+    if (usage && Date.now() - usage.readAt < USAGE_FRESH_MS) return { lines: usage.lines }
+    return { lines: (await readUsageNow()).lines }
   })
+  orca.panels.handle('usage.refresh', readUsageNow)
   orca.panels.handle('jobs.list', async () => toPanel((await readLatest()).listing))
   orca.panels.handle('jobs.history', async (query) => {
     const snapshot = await readLatest()

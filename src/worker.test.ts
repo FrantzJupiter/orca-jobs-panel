@@ -886,3 +886,35 @@ test('durations of commands nobody runs any more are forgotten, sooner when they
   const kept = main.withoutStale({ 'bun test': ran(20, 40), 'node once.mjs': ran(3), 'node old.mjs': ran(8), 'bun run gone': ran(31, 32) }, now)
   assert.deepEqual(Object.keys(kept), ['bun test', 'node once.mjs'])
 })
+
+test('durations stay under what Orca stores: commands that ran once go first, then the oldest', () => {
+  const now = 100 * 24 * 60 * MIN
+  const ran = (...ago: number[]) => ago.map((minutes) => ({ run: `proc:1@2@${now - minutes * MIN}`, ms: 1 }))
+  const history = { 'once é': ran(1), 'bun test': ran(50, 60), lint: ran(20, 30) }
+  const size = (keys: string[]) => Buffer.byteLength(JSON.stringify(Object.fromEntries(Object.entries(history).filter(([key]) => keys.includes(key))))) + 1
+  assert.deepEqual(Object.keys(main.withoutStale(history, now, size(['once é', 'bun test', 'lint']))), ['once é', 'bun test', 'lint'])
+  assert.deepEqual(Object.keys(main.withoutStale(history, now, size(['bun test', 'lint']))), ['bun test', 'lint'])
+  assert.deepEqual(Object.keys(main.withoutStale(history, now, size(['lint']))), ['lint'])
+  const many = Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`node script-${i}.mjs ${'x'.repeat(100)}`, ran(i)]))
+  assert.ok(Buffer.byteLength(JSON.stringify(main.withoutStale(many, now))) <= 200 * 1024)
+})
+
+test('the list is answered when Orca refuses to store the durations', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jobs-'))
+  writeFileSync(join(dir, 'build.log'), 'ok 1s lint\nbuild=0\n')
+  touch(join(dir, 'build.log'), old)
+  const host = mockHost({ settings: { dirs: dir, limit: 10, watch: 'no-such-command-xyz', agentSeconds: 0 } })
+  const worker = await mountWorker({
+    ...main,
+    default: (orca: Parameters<typeof main.default>[0]) => main.default({
+      ...orca,
+      storage: { ...orca.storage, get: (key: string) => orca.storage.get(key), set: () => Promise.reject(new Error('value exceeds 262144 bytes')) }
+    } as typeof orca)
+  }, { host })
+  try {
+    const { jobs } = await worker.request('jobs.list')
+    assert.deepEqual(jobs.map((job) => job.name), ['build.log'])
+  } finally {
+    await worker.deactivate()
+  }
+})

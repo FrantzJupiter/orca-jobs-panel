@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.10 - 2026-12-30
+
+- The panel no longer stops with `value exceeds 262144 bytes` after many different commands: the durations it keeps
+  stay under what Orca stores, and one that cannot be saved costs an estimate instead of the whole list.
+- The refresh button turns while it reads and then shows whether it worked.
+- The limits have their own refresh button, whose tooltip says when they were last read.
+
 ## 0.13.9 - 2026-12-29
 
 - Following a running job takes about a fifth of the processor time it did with hundreds of finished logs: the log

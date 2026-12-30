@@ -1,7 +1,7 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import { JobHistory } from './history'
 import * as panel from './panel'
-import type { HistoryListing, Job, Session } from './protocol'
+import type { HistoryListing, Job, Session, UsageLine } from './protocol'
 
 const now = Date.now()
 const alpha = { id: 'a', label: 'Claude · Loja', title: 'Carrinho', agent: 'claude' } satisfies Session
@@ -293,5 +293,63 @@ test('the bar of a job without an estimate fills and then empties from the left,
     } finally {
       await still.ui.unmount()
     }
+  }
+})
+
+test('a refresh button turns while it reads and then says how it went', async () => {
+  let fails = false
+  let usageFails = false
+  let slow = 0
+  const later = <T>(value: T, ms: number) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms))
+  const line: UsageLine = { id: 'claude', name: 'Claude', agent: 'claude', windows: [{ kind: '5h', used: 30 }], readAt: now }
+  const ui = await mount(panel, { locale: 'en-US', host: mockHost({ requests: {
+    'jobs.locale': { ok: true },
+    'jobs.list': () => fails ? Promise.reject(new Error('worker gone')) : later({ jobs: [], dirs: ['/logs'], readAt: now, finishedCount: 0 }, slow),
+    'jobs.pause': ({ ms }) => later({ ok: true } as const, ms),
+    'usage.get': { lines: [line] },
+    'usage.refresh': () => ({ lines: [line], failed: usageFails })
+  } }) })
+  const icons = () => ui.findAll({ type: 'IconButton' }).map(({ props }) => props.icon)
+  /** What the button goes through, from the press until it is back to its icon. */
+  const press = async (label: string) => {
+    const seen: string[] = []
+    let over = false
+    const pressed = ui.press({ label }).then(() => ui.settled())
+    const watching = (async () => {
+      const until = Date.now() + 8_000
+      while (!over && Date.now() < until) {
+        const shown = ui.findAll({ type: 'Spinner' }).length ? 'spinner' : icons().find((icon) => icon === 'check' || icon === 'warning') ?? 'idle'
+        if (seen.at(-1) !== shown) seen.push(String(shown))
+        over = shown === 'idle' && seen.some((state) => state !== 'idle')
+        await later(null, 15)
+      }
+    })()
+    await Promise.all([pressed, watching])
+    return seen.filter((state) => state !== 'idle')
+  }
+  try {
+    slow = 100
+    assert.deepEqual(await press('Refresh'), ['spinner', 'check'])
+    assert.deepEqual(await press('Refresh limits'), ['spinner', 'check'])
+    usageFails = true
+    assert.deepEqual(await press('Refresh limits'), ['spinner', 'warning'])
+    assert.ok(ui.find({ text: 'Claude' }))
+    // It asks three times, 1.5 s apart, before it complains. By then the press has settled, and the test
+    // panel draws again only when asked. Drawing waits for the pause that keeps the warning: look before it ends.
+    fails = true
+    await ui.press({ label: 'Refresh' })
+    await later(null, 3_200)
+    const drawn = ui.rerender()
+    await later(null, 100)
+    assert.ok(icons().includes('warning'))
+    assert.ok(ui.find({ type: 'Callout' }))
+    await drawn
+    await later(null, 1_000)
+    await ui.rerender()
+    assert.ok(!icons().includes('warning'))
+    assert.ok(ui.find({ type: 'Callout' }))
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    await ui.unmount()
   }
 })
