@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.1 - 2026-12-31
+
+- Find `nvidia-smi` by its Windows system path when the worker PATH does not include it.
+
 ## 0.16.0 - 2026-12-31
 
 - Discover native Windows agent processes, show their job details, and cancel process trees from Orca.

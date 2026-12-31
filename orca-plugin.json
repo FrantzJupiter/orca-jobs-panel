@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "jobs-panel",
   "name": "Longrun: Agent Jobs & Usage",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "Watch the background jobs and long-running commands your coding agents start: builds, tests and logs, with live progress, time left and the reason for a failure. Also shows agent usage against the usage limits of Claude, Codex, Gemini and other plans.",
   "author": { "name": "FrantzJupiter", "url": "https://github.com/FrantzJupiter" },
   "homepage": "https://github.com/FrantzJupiter/orca-jobs-panel#readme",

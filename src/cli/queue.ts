@@ -60,15 +60,19 @@ export function movedWaitingOrder(tickets: Ticket[], pid: number, order: number,
 
 /** Reads a single NVIDIA device without shell interpolation; unavailable runtimes are simply absent. */
 export function readGpuStatus(): GpuStatus | undefined {
-  try {
+  const binaries = process.platform === 'win32'
+    ? ['nvidia-smi', join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'nvidia-smi.exe')]
+    : ['nvidia-smi']
+  for (const binary of binaries) try {
     let row: string
-    try { row = execFileSync('nvidia-smi', ['--query-gpu=name,memory.free,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 }).trim().split(/\r?\n/)[0] ?? '' }
-    catch { row = execFileSync('nvidia-smi', ['--query-gpu=name,memory.free,memory.total', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 }).trim().split(/\r?\n/)[0] ?? '' }
+    try { row = execFileSync(binary, ['--query-gpu=name,memory.free,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 }).trim().split(/\r?\n/)[0] ?? '' }
+    catch { row = execFileSync(binary, ['--query-gpu=name,memory.free,memory.total', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 }).trim().split(/\r?\n/)[0] ?? '' }
     const [name, free, total, use] = row.split(',').map((part) => part.trim())
     const freeMb = Number(free), totalMb = Number(total)
     const utilization = Number(use)
-    return name && Number.isFinite(freeMb) && Number.isFinite(totalMb) ? { name, freeMb, totalMb, ...(Number.isFinite(utilization) && utilization >= 0 && utilization <= 100 ? { utilization } : {}) } : undefined
-  } catch { return undefined }
+    if (name && Number.isFinite(freeMb) && Number.isFinite(totalMb)) return { name, freeMb, totalMb, ...(Number.isFinite(utilization) && utilization >= 0 && utilization <= 100 ? { utilization } : {}) }
+  } catch { /* Try the next Windows binary path, then report no GPU. */ }
+  return undefined
 }
 const CORES_PER_JOB = 4
 const PRESSURE_LIMIT = 10

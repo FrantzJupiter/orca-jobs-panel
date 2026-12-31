@@ -739,20 +739,21 @@ function orderedTickets(tickets) {
   return [...tickets].sort((a, b) => a.state === b.state ? comparePlace(a, b) : a.state === "running" ? -1 : 1);
 }
 function readGpuStatus() {
-  try {
+  const binaries = process.platform === "win32" ? ["nvidia-smi", (0, import_node_path8.join)(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "nvidia-smi.exe")] : ["nvidia-smi"];
+  for (const binary of binaries) try {
     let row;
     try {
-      row = (0, import_node_child_process5.execFileSync)("nvidia-smi", ["--query-gpu=name,memory.free,memory.total,utilization.gpu", "--format=csv,noheader,nounits"], { encoding: "utf8", timeout: 1500 }).trim().split(/\r?\n/)[0] ?? "";
+      row = (0, import_node_child_process5.execFileSync)(binary, ["--query-gpu=name,memory.free,memory.total,utilization.gpu", "--format=csv,noheader,nounits"], { encoding: "utf8", timeout: 1500 }).trim().split(/\r?\n/)[0] ?? "";
     } catch {
-      row = (0, import_node_child_process5.execFileSync)("nvidia-smi", ["--query-gpu=name,memory.free,memory.total", "--format=csv,noheader,nounits"], { encoding: "utf8", timeout: 1500 }).trim().split(/\r?\n/)[0] ?? "";
+      row = (0, import_node_child_process5.execFileSync)(binary, ["--query-gpu=name,memory.free,memory.total", "--format=csv,noheader,nounits"], { encoding: "utf8", timeout: 1500 }).trim().split(/\r?\n/)[0] ?? "";
     }
     const [name, free, total, use] = row.split(",").map((part) => part.trim());
     const freeMb = Number(free), totalMb = Number(total);
     const utilization2 = Number(use);
-    return name && Number.isFinite(freeMb) && Number.isFinite(totalMb) ? { name, freeMb, totalMb, ...Number.isFinite(utilization2) && utilization2 >= 0 && utilization2 <= 100 ? { utilization: utilization2 } : {} } : void 0;
+    if (name && Number.isFinite(freeMb) && Number.isFinite(totalMb)) return { name, freeMb, totalMb, ...Number.isFinite(utilization2) && utilization2 >= 0 && utilization2 <= 100 ? { utilization: utilization2 } : {} };
   } catch {
-    return void 0;
   }
+  return void 0;
 }
 var CORES_PER_JOB = 4;
 var PRESSURE_LIMIT = 10;
