@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.1 - 2026-12-31
 
 - A background command the agent stopped, or that was left behind when the conversation was resumed, no longer
   stays running forever.

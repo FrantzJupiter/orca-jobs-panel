@@ -30,7 +30,7 @@ Longrun requires Orca 1.4.274 or later. In **Settings → Plugins**, search the 
 **Longrun** by **frantzjupiter**, or install from GitHub (use `orca-ide` outside an Orca terminal on Linux):
 
 ```sh
-orca plugin install FrantzJupiter/orca-jobs-panel@v0.15.0
+orca plugin install FrantzJupiter/orca-jobs-panel@v0.15.1
 ```
 
 Review the requested access, then open **Jobs** in the right sidebar.
