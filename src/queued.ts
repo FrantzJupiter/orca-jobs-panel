@@ -3,7 +3,7 @@ import { commandWords } from './names'
 import { runsUnder, type Proc } from './procs'
 import type { Job, Queue } from './protocol'
 import type { Memory } from './cli/memory'
-import { decide, growthMb, type Ticket } from './cli/queue'
+import { decide, growthMb, orderedTickets, type GpuStatus, type Ticket } from './cli/queue'
 
 /** The job a ticket belongs to: it is the process in the queue, or runs it. */
 function jobFor({ pid }: Ticket, jobs: Job[], procs: Map<number, Proc>): Job | undefined {
@@ -11,19 +11,21 @@ function jobFor({ pid }: Ticket, jobs: Job[], procs: Map<number, Proc>): Job | u
 }
 
 /** The whole queue for the panel, with each command named as its own card is. */
-export function queueOf(tickets: Ticket[], jobs: Job[], procs: Map<number, Proc>, memory: Memory | undefined, cores: number, now: number): Queue {
+export function queueOf(tickets: Ticket[], jobs: Job[], procs: Map<number, Proc>, memory: Memory | undefined, cores: number, now: number, gpu?: GpuStatus, cpuPercent?: number): Queue {
+  tickets = orderedTickets(tickets)
   const running = tickets.filter((ticket) => ticket.state === 'running')
   const waiting = tickets.filter((ticket) => ticket.state === 'waiting')
   return {
     usableMb: memory && Math.max(0, memory.availableMb - memory.floorMb - growthMb(running)),
+    ...(gpu ? { gpu } : {}),
     entries: [...running, ...waiting].map((ticket) => {
       const { pid, who, state, order, runningSince, expectedMs, currentMb, reservedMb, command, cwd } = ticket
-      const entry = { pid, who, state, command, cwd, expectedMs, reservedMb, title: jobFor(ticket, jobs, procs)?.title ?? commandWords(command, cwd), usedMb: currentMb }
+      const entry = { pid, who, state, order, command, cwd, expectedMs, reservedMb, title: jobFor(ticket, jobs, procs)?.title ?? commandWords(command, cwd), usedMb: currentMb, ...(ticket.resource ? { resource: ticket.resource, vramMb: ticket.vramMb } : {}) }
       if (state === 'running') {
         const since = runningSince ?? order
         return { ...entry, since, leftMs: expectedMs ? Math.max(0, expectedMs - (now - since)) : undefined }
       }
-      const decision = decide(ticket, tickets.filter((other) => other !== ticket), memory, cores)
+      const decision = decide(ticket, tickets.filter((other) => other !== ticket), memory, cores, gpu, cpuPercent)
       if (decision.go) return { ...entry, since: order }
       const reason = decision.reason === 'alone' && ticket.alone ? 'self-alone' : decision.reason
       return { ...entry, since: order, reason, needMb: decision.needMb }
@@ -32,7 +34,7 @@ export function queueOf(tickets: Ticket[], jobs: Job[], procs: Map<number, Proc>
 }
 
 /** Marks each running job that holds a waiting place. */
-export function markQueued(jobs: Job[], tickets: Ticket[], procs: Map<number, Proc>, now: number): void {
+export function markQueued(jobs: Job[], tickets: Ticket[], procs: Map<number, Proc>, now: number, queue?: Queue): void {
   const jobOf = (ticket: Ticket) => jobFor(ticket, jobs, procs)
   const ahead = tickets.find((ticket) => ticket.state === 'running')
   // By the name its own card has.
@@ -41,7 +43,8 @@ export function markQueued(jobs: Job[], tickets: Ticket[], procs: Map<number, Pr
   for (const ticket of tickets) {
     const job = ticket.state === 'waiting' ? jobOf(ticket) : undefined
     if (!job) continue
-    job.queued = { since: ticket.order, behind, leftMs: left > 0 ? left : undefined }
+    const reason = queue?.entries.find((entry) => entry.pid === ticket.pid)?.reason
+    job.queued = { since: ticket.order, behind, leftMs: left > 0 ? left : undefined, ...(reason ? { reason } : {}) }
     job.estimate = undefined
   }
 }

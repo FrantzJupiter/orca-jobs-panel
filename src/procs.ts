@@ -1,9 +1,8 @@
-// Jobs that write no log: a long command running in some agent's terminal (`tauri build`,
-// `cargo build`) is only a process. The panel finds it in /proc, and the agent that started it
-// from its ancestors, so it can be grouped by session. Linux only: elsewhere there is no /proc
-// and nothing is found. Kept apart from the worker so tests run it on a fake /proc.
+// Jobs that write no log are found in the process tree and grouped under their agent ancestor.
+// Linux reads /proc; Windows takes a native CIM snapshot. Kept apart from the worker for fixtures.
 import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { basename, join, win32 } from 'node:path'
 import { cleanCommand, isWait } from './command'
 import type { Job, Session, Step } from './protocol'
 
@@ -19,9 +18,10 @@ const OTHER_AGENTS: Record<string, string> = {
   'prime-agent': 'Prime', qodercli: 'Qoder', qoderclicn: 'Qoder', muse: 'Muse', dsh: 'DSH', 'zcode-cli': 'ZCode', jcode: 'jcode',
   reasonix: 'Reasonix'
 }
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'fish', 'ksh', 'ash'])
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'fish', 'ksh', 'ash', 'powershell', 'pwsh', 'cmd'])
 /** What runs an agent written as a script: `node …/gemini`, `python3 …/aider`. */
 const INTERPRETER = /^(node|nodejs|bun|deno|python[\d.]*)$/
+const processBase = (value: string) => win32.basename(value).replace(/\.exe$/i, '').toLowerCase()
 export const NO_SESSION: Session = { id: 'none', label: 'Fora de um agente' }
 
 export interface Proc {
@@ -71,7 +71,73 @@ function procStats(root: string, pid: number, boot: number): Omit<Proc, 'args'> 
   return { pid, ppid: Number(rest[1]), startedAt: boot + (Number(rest[19]) / CLK_TCK) * 1000 }
 }
 
-export function readProcs(root = '/proc'): Map<number, Proc> {
+/** Split a Windows process command line using CommandLineToArgvW quote/backslash rules. */
+export function windowsArgs(commandLine: string): string[] {
+  const args: string[] = []
+  let i = 0
+  while (i < commandLine.length) {
+    while (/\s/.test(commandLine[i] ?? '')) i++
+    if (i >= commandLine.length) break
+    let arg = '', quoted = false
+    while (i < commandLine.length && (quoted || !/\s/.test(commandLine[i] ?? ''))) {
+      let slashes = 0
+      while (commandLine[i] === '\\') { slashes++; i++ }
+      if (commandLine[i] === '"') {
+        arg += '\\'.repeat(Math.floor(slashes / 2))
+        if (slashes % 2) { arg += '"'; i++ }
+        else if (quoted && commandLine[i + 1] === '"') { arg += '"'; i += 2 }
+        else { quoted = !quoted; i++ }
+      } else {
+        arg += '\\'.repeat(slashes)
+        if (i < commandLine.length && (quoted || !/\s/.test(commandLine[i] ?? ''))) arg += commandLine[i++]
+      }
+    }
+    args.push(arg)
+  }
+  return args
+}
+
+export function windowsCreationTime(value: string): number | undefined {
+  const date = /^\/Date\((-?\d+)(?:[+-]\d+)?\)\/$/.exec(value)
+  const startedAt = date ? Number(date[1]) : Date.parse(value)
+  return Number.isFinite(startedAt) ? startedAt : undefined
+}
+
+function readWindowsProcs(): Map<number, Proc> {
+  const procs = new Map<number, Proc>()
+  const script = '$ErrorActionPreference="Stop"; [Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CreationDate,CommandLine | ConvertTo-Json -Compress'
+  try {
+    const raw = execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 5000, maxBuffer: 32 * 1024 * 1024 }).trim()
+    if (!raw) return procs
+    const rows = JSON.parse(raw) as Array<{ ProcessId: number; ParentProcessId: number; CreationDate: string; CommandLine?: string | null }> | { ProcessId: number; ParentProcessId: number; CreationDate: string; CommandLine?: string | null }
+    for (const row of Array.isArray(rows) ? rows : [rows]) {
+      if (!row.ProcessId || !row.CreationDate || !row.CommandLine) continue
+      const startedAt = windowsCreationTime(row.CreationDate)
+      if (startedAt === undefined) continue
+      const args = windowsArgs(row.CommandLine)
+      if (args.length) procs.set(Number(row.ProcessId), { pid: Number(row.ProcessId), ppid: Number(row.ParentProcessId), startedAt, args })
+    }
+  } catch { /* Recorded transcripts remain the fallback if CIM is unavailable. */ }
+  // Windows keeps the original parent PID after it exits. A newer process with the same PID is unrelated.
+  for (const proc of procs.values()) {
+    const parent = procs.get(proc.ppid)
+    if (parent && (parent.pid === proc.pid || parent.startedAt > proc.startedAt)) proc.ppid = 0
+  }
+  return procs
+}
+
+let windowsAliveCache: { at: number; procs: Map<number, Proc> } | undefined
+function windowsProcsForAlive(): Map<number, Proc> {
+  if (!windowsAliveCache || Date.now() - windowsAliveCache.at > 500) readProcs('windows://')
+  return windowsAliveCache!.procs
+}
+
+export function readProcs(root = process.platform === 'win32' ? 'windows://' : '/proc'): Map<number, Proc> {
+  if (root === 'windows://') {
+    const procs = readWindowsProcs()
+    windowsAliveCache = { at: Date.now(), procs }
+    return procs
+  }
   const boot = bootTime(root)
   const procs = new Map<number, Proc>()
   let names: string[]
@@ -115,14 +181,14 @@ function cwdOf(root: string, pid: number): string {
 
 /** The name of the agent a process is, run directly or as a script: `node --flag …/codex`. */
 function agentName(proc: Proc): string | undefined {
-  const [first = '', second = ''] = proc.args.map((arg) => basename(arg))
-  if (first === 'claude' || second === 'claude') return 'Claude'
-  if (first === 'codex' || second === 'codex') return 'Codex'
+  const first = processBase(proc.args[0] ?? '')
+  if (first === 'claude') return 'Claude'
+  if (first === 'codex') return 'Codex'
   // Their names are common words: beside another program (`grep pi`) they are only an argument.
-  if (!INTERPRETER.test(first)) return OTHER_AGENTS[first]
+  if (!INTERPRETER.test(first)) return Object.hasOwn(OTHER_AGENTS, first) ? OTHER_AGENTS[first] : undefined
   const script = proc.args.slice(1).find((arg) => !arg.startsWith('-'))
-  const name = script && basename(script).replace(/\.[cm]?js$|\.py$/, '')
-  return name === 'claude' ? 'Claude' : name === 'codex' ? 'Codex' : name ? OTHER_AGENTS[name] : undefined
+  const name = script && processBase(script).replace(/\.[cm]?js$|\.py$/, '')
+  return name === 'claude' ? 'Claude' : name === 'codex' ? 'Codex' : name && Object.hasOwn(OTHER_AGENTS, name) ? OTHER_AGENTS[name] : undefined
 }
 
 export function agentOf(proc: Proc): Session['agent'] | undefined {
@@ -133,12 +199,20 @@ export function agentOf(proc: Proc): Session['agent'] | undefined {
 /** `bash script.sh` is a script; `bash -c '…'` is the wrapper an agent runs each command in. */
 function scriptOf(proc: Proc): string | undefined {
   const [shell = '', first = ''] = proc.args
-  return SHELLS.has(basename(shell)) && first && !first.startsWith('-') ? first : undefined
+  return SHELLS.has(processBase(shell)) && first && !first.startsWith('-') ? first : undefined
 }
 
 /** The command given to a shell: after `-c`, `-lc`, or `-c` behind other options (`-l -c`). */
 function bodyOf(proc: Proc): string | undefined {
-  if (!SHELLS.has(basename(proc.args[0] ?? ''))) return undefined
+  const shell = processBase(proc.args[0] ?? '')
+  if (!SHELLS.has(shell)) return undefined
+  if (shell === 'cmd' || shell === 'powershell' || shell === 'pwsh') {
+    const pattern = shell === 'cmd' ? /^\/[ck]$/i : /^-(?:c|command|commandwithargs|e|ec|enc|encodedcommand)$/i
+    const index = proc.args.findIndex((arg, at) => at > 0 && pattern.test(arg))
+    if (index < 0) return undefined
+    const value = proc.args.slice(index + 1).join(' ')
+    return /^-(?:e|ec|enc|encodedcommand)$/i.test(proc.args[index]!) ? Buffer.from(value, 'base64').toString('utf16le') || undefined : value || undefined
+  }
   for (const [index, flag] of proc.args.entries()) {
     // The name after `-o` is its value (`bash -o pipefail -c …`).
     if (index === 0 || proc.args[index - 1] === '-o') continue
@@ -154,7 +228,7 @@ export function isWrapper(proc: Proc): boolean {
 
 export function describe(proc: Proc): string {
   const [first = '', ...rest] = proc.args
-  const args = SHELLS.has(basename(first)) && rest.length ? rest : [basename(first), ...rest]
+  const args = SHELLS.has(processBase(first)) && rest.length ? rest : [processBase(first), ...rest]
   return args.join(' ').slice(0, 160)
 }
 
@@ -212,7 +286,7 @@ const RUNNERS = new Set(['bun', 'npm', 'pnpm', 'yarn'])
 /** `bun run build:packages` → `build:packages`; `cargo build` → `cargo build`; anything else is no phase. */
 function phaseOf(proc: Proc): string | undefined {
   const [first = '', second, third] = proc.args
-  const bin = basename(first)
+  const bin = processBase(first)
   if (RUNNERS.has(bin) && second === 'run' && third) return third
   if (bin === 'bun' && second === 'test') return `bun test${third ? ` ${basename(third)}` : ''}`
   if (bin === 'cargo' && second && !second.startsWith('-')) return `cargo ${second}`
@@ -282,7 +356,13 @@ export function findRunning(patterns: string[], root = '/proc', procs = readProc
     environments.set(proc.pid, env)
     return env
   }
-  const wanted = (proc: Proc) => !agentOf(proc) && !isWrapper(proc) && patterns.some((pattern) => proc.args.join(' ').includes(pattern))
+  const wanted = (proc: Proc) => {
+    if (agentOf(proc) || isWrapper(proc)) return false
+    const [program = '', ...args] = proc.args
+    const full = proc.args.join(' ')
+    const short = [processBase(program), ...args].join(' ')
+    return patterns.some((pattern) => full.includes(pattern) || short.includes(pattern))
+  }
   const children = new Map<number, Proc[]>()
   for (const proc of procs.values()) children.set(proc.ppid, [...(children.get(proc.ppid) ?? []), proc])
 
@@ -398,6 +478,10 @@ export function runsUnder(pid: number, ancestor: number, procs: Map<number, Proc
 
 /** Whether the process a `meta.json` names still runs (and is not a reused pid). */
 export function alive(pid: number, startedAt: number, root = '/proc'): boolean {
+  if (root === 'windows://' || (root === '/proc' && process.platform === 'win32')) {
+    const proc = windowsProcsForAlive().get(pid)
+    return Boolean(proc && Math.abs(proc.startedAt - startedAt) < 60_000)
+  }
   try {
     return Math.abs(procStats(root, pid, bootTime(root)).startedAt - startedAt) < 60_000
   } catch {

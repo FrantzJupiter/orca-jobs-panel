@@ -11,6 +11,7 @@ const USAGE = `usage:
   longrun run [-n name] [-d dir] [--queue | --alone | --no-queue] [--wait seconds] [--no-log] -- command...
       runs a command once there is room for it; exits 75, without running it, when there is none;
       --alone keeps everything else in the queue out while it runs
+      [--gpu auto|required|cpu] [--vram MB] opts a Python script into LONGRUN_DEVICE=gpu|cpu; auto uses GPU when available
   longrun status [--json]
       free memory, the queue, and how much of each agent's plan is left
   longrun cap [on|off]
@@ -34,6 +35,14 @@ export function parseRun(args: string[]): RunOptions | null {
     else if (arg === '--alone') options.alone = true
     else if (arg === '--no-queue') options.queue = false
     else if (arg === '--no-log') options.log = false
+    else if (arg === '--gpu' || arg.startsWith('--gpu=')) {
+      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[++i]
+      if (value !== 'auto' && value !== 'required' && value !== 'cpu') return null
+      options.gpu = value
+    } else if (arg === '--vram') {
+      const value = Number(args[++i]); if (!Number.isInteger(value) || value < 1) return null
+      options.vramMb = value
+    }
     else if (arg === '-n' || arg === '-d' || arg === '--wait') {
       const value = args[++i]
       if (value === undefined) return null

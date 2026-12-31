@@ -99,19 +99,20 @@ the exit code and failure reason when available. Codex rollouts are read from `C
 `jobrun` (`longrun run`) decides by what the command used before (`src/cli/peaks.ts`):
 
 - It samples the memory held by the command and everything it started, and keeps the peak and duration of
-  the last five runs, by repository and command, in `~/.local/state/longrun/peaks.json`. A linked worktree
+  the last five measured runs, by repository and command, in `~/.local/state/longrun/peaks.json`. A linked worktree
   counts as its repository. A run that failed can raise the peak, never lower it.
 - A command whose peak stays under 700 MB never waits. A test, build or check nobody measured yet is
   queued and runs alone once, to be measured. Any other unknown command runs at once and is measured too,
   and so does Biome, a check that takes a few MB.
-- A queued command starts when its peak fits in the memory available, minus 3 GB kept for the desktop
-  (5 GB when swap is nearly full) and minus what the running ones are still expected to grow by
-  (`decide` in `src/cli/queue.ts`). At most one runs for every four cores.
-- Order is kept, except behind a command that waits for memory no queued command holds.
-- Each command is one file in `$XDG_RUNTIME_DIR/longrun`, written by its own process. There is no server:
-  it works with Orca closed, and a process that dies frees its place.
-- When the queue cannot be used, as in a read-only sandbox, the command runs at once. Without `/proc`
-  (macOS), queued commands run one at a time.
+- Admission accounts for available RAM, the desktop reserve, the running jobs' remaining reservations
+  and host CPU load. The normal concurrency ceiling is one job per four logical cores.
+- Waiting commands can be reordered. A command blocked by external memory pressure or unavailable GPU
+  resources can let other eligible entries through.
+- Each command writes a ticket in the local runtime directory. Tickets work with Orca closed, and a
+  process that exits frees its place. Windows and macOS get system RAM readings from the OS.
+- CUDA-aware Python scripts can opt in to GPU scheduling. A detected GPU and a working Python CUDA
+  runtime are both required. The scheduler also checks VRAM, and the local Windows helper shares its
+  GPU lock with other agents when available.
 
 With `longrun cap on`, each queued command runs in a systemd scope of its own (`src/cli/cap.ts`). Its
 `memory.max` is set again every second, to what was set aside for it or to all that is free down to half of

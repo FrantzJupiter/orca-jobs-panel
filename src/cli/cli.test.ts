@@ -1,16 +1,16 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { answer } from './hook'
 import { lineFor, withHook } from './install'
 import { parseRun } from './main'
-import { readMemory, treeMb, type Memory } from './memory'
+import { birthOf, readMemory, treeMb, type Memory } from './memory'
 import { bare, cleanCommand, mayBeHeavy, workOf } from '../command'
 import { keyOf, knownOf, repositoryOf, withRun } from './peaks'
 import { ceilingMb } from './cap'
 import { reportText } from './journal'
-import { decide, growthMb, reservationMb, type Ticket } from './queue'
+import { decide, growthMb, movedWaitingOrder, orderedTickets, Place, moveWaitingTicket, reservationMb, type Ticket } from './queue'
 import { wrapHeavy } from './rewrite'
 import { commandsIn } from '../shell'
 import { adviceFor } from './status'
@@ -35,6 +35,8 @@ test('commands run together while their expected peaks fit', () => {
   assert.equal(reason(own, [early], memory(), 12), 'memory')
   assert.equal(reason(own, [ticket({}), ticket({ pid: 2 }), ticket({ pid: 3 })], memory(), 12), 'cpu')
   assert.equal(reason(own, [ticket({})], memory({ pressure: 25 }), 12), 'pressure')
+  assert.equal(reason(own, [], memory(), 12, undefined, 90), 'cpu')
+  assert.equal(reason(own, [], memory(), 12, undefined, 89), 'go')
 })
 
 test('a command nobody measured runs alone, and so does everything without a memory reading', () => {
@@ -50,6 +52,34 @@ test('the queue keeps its order, except behind one that waits for memory no queu
   assert.equal(reason(own, [first], memory(), 12), 'ahead')
   assert.equal(reason(own, [{ ...first, stuck: true }], memory(), 12), 'go')
   assert.equal(reason(own, [{ ...first, order: 20 }], memory(), 12), 'go')
+})
+
+test('reordering waiting tickets preserves their arrival identity and timestamps', () => {
+  const tickets = [ticket({ pid: 1, order: 10, state: 'waiting' }), ticket({ pid: 2, order: 20, state: 'waiting' }), ticket({ pid: 3, order: 30, state: 'waiting' })]
+  const moved = movedWaitingOrder(tickets, 3, 30, 'up')!
+  assert.deepEqual(orderedTickets(moved).map(({ pid }) => pid), [1, 3, 2])
+  assert.deepEqual(moved.map(({ pid, order }) => [pid, order]), [[1, 10], [3, 30], [2, 20]])
+  assert.equal(movedWaitingOrder(tickets, 1, 10, 'up'), undefined)
+  assert.equal(movedWaitingOrder(tickets, 3, 29, 'up'), undefined)
+})
+
+test('persisted reordering changes Place admission without changing ticket identity', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'longrun-reorder-'))
+  const otherPid = process.ppid
+  const earlier = Date.now() - 1000
+  const other: Ticket = { pid: otherPid, birth: birthOf(otherPid), order: earlier, command: 'other', cwd: '/repo', needMb: 1, alone: false, state: 'waiting', currentMb: 0 }
+  writeFileSync(join(dir, `${otherPid}.json`), JSON.stringify(other))
+  const place = new Place({ command: 'own', cwd: '/repo', needMb: 1, alone: false }, dir)
+  try {
+    assert.equal((await place.tryStart()).decision.go, false)
+    assert.equal(await moveWaitingTicket(place.ticket.pid, place.ticket.order, 'up', dir), true)
+    const result = await place.tryStart()
+    assert.notEqual(result.decision.go ? 'go' : result.decision.reason, 'ahead')
+    assert.equal(place.ticket.order > earlier, true)
+  } finally {
+    place.leave()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('reads free memory and the memory of a process tree', () => {
@@ -162,6 +192,8 @@ test('reads the options of run up to the command', () => {
   assert.deepEqual(parseRun(['-n', 'x', '--wait', '5', '--', 'bun', '-n']), { command: ['bun', '-n'], name: 'x', waitMs: 5_000, log: true })
   assert.deepEqual(parseRun(['bun', 'test', '--wait'])?.command, ['bun', 'test', '--wait'])
   for (const args of [[], ['--'], ['--what', '--', 'x'], ['--wait']]) assert.equal(parseRun(args), null)
+  const gpuOptions = parseRun(['--gpu', 'auto', '--vram', '4096', '--', 'python', 'train.py'])
+  assert.deepEqual([gpuOptions?.gpu, gpuOptions?.vramMb, gpuOptions?.command], ['auto', 4096, ['python', 'train.py']])
 })
 
 test('what is set aside follows a command that outgrows it', () => {

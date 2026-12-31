@@ -89,8 +89,9 @@ test('a command from before the conversation was resumed is not running', async 
 })
 
 test('the first time the panel opens it already shows what the agents ran today', async () => {
-  const before = process.env.HOME
-  process.env.HOME = home(false)
+  const key = process.platform === 'win32' ? 'USERPROFILE' : 'HOME'
+  const before = process.env[key]
+  process.env[key] = home(false)
   const settings = { watch: 'no-such-command-xyz' }
   try {
     const worker = await mountWorker(main, { host: mockHost({ settings }) })
@@ -105,7 +106,8 @@ test('the first time the panel opens it already shows what the agents ran today'
       await worker.deactivate()
     }
   } finally {
-    process.env.HOME = before
+    if (before === undefined) delete process.env[key]
+    else process.env[key] = before
   }
 })
 

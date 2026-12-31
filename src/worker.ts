@@ -1,24 +1,26 @@
 // Watches the folders in the `dirs` setting and answers the panel with the jobs they hold.
 // A write to any log posts jobs.changed, at most once a second, so an open panel re-reads it;
 // while a job runs it also posts every TICK_MS, so progress and the estimate keep moving.
-import { existsSync, watch, type FSWatcher } from 'node:fs'
-import { cpus } from 'node:os'
-import { basename } from 'node:path'
+import { existsSync, realpathSync, watch, type FSWatcher } from 'node:fs'
+import { cpus, freemem, totalmem } from 'node:os'
+import { basename, isAbsolute, relative, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { runCleanup } from './cleanup'
-import { alive, closePhases, findRunning, jobOf, mergePhases, readProcs, stopTree } from './procs'
+import { alive, closePhases, findRunning, jobOf, mergePhases, readProcs } from './procs'
+import { stopJob } from './stop'
 import { Agents } from './agents'
 import { recordedJobs } from './recorded'
 import { markQueued, queueOf } from './queued'
 import { readMemory } from './cli/memory'
-import { readTickets } from './cli/queue'
+import { moveWaitingTicket, readGpuStatus, readTickets } from './cli/queue'
 import { JobHistory } from './history'
 import { describeJobs, unsettled } from './origin'
 import { namesForLocale, parseNames } from './names'
 import { expandDirs, ignoreMatcher, listJobs, readTail, runKey, RUNNING_WINDOW_MS, type PastRun } from './jobs'
 import { language } from './locale'
+import { sampleCpu } from './machine'
 import { finishedNow, notice, statusBar } from './report'
-import type { HistoryListing, Job, JobListing, JobStatus, UsageLine } from './protocol'
+import type { GpuReading, HistoryListing, Job, JobListing, JobStatus, MachineUsage, Queue, UsageLine } from './protocol'
 import { readUsage } from './usage'
 
 const DEFAULT_LIMIT = 60
@@ -34,6 +36,7 @@ const HISTORY_MAX_BYTES = 200 * 1024
 const HISTORY_KEY = 'runs-v2'
 /** Process jobs that ended, kept so the panel still lists them: a process leaves no log behind. */
 const ENDED_KEY = 'ended-v1'
+const CANCELLED_KEY = 'cancelled-v1'
 /** `runKey`s of the jobs the user cleared from the panel. */
 const HIDDEN_KEY = 'hidden-v1'
 const HIDDEN_KEPT = 500
@@ -121,6 +124,20 @@ export default function activate(orca: OrcaWorkerApi): void {
   let last: Snapshot | undefined
   let inFlight: Promise<Snapshot> | undefined
   const agents = new Agents(undefined, process.env.CODEX_HOME || undefined)
+  sampleCpu()
+  let gpuSample: { at: number; gpu?: GpuReading } | undefined
+  function readMachine(memory = readMemory()): MachineUsage {
+    const now = Date.now()
+    if (!gpuSample || now - gpuSample.at >= (gpuSample.gpu ? 4_000 : 30_000)) gpuSample = { at: now, gpu: readGpuStatus() }
+    const totalMb = memory?.totalMb ?? Math.round(totalmem() / 1024 ** 2)
+    const availableMb = memory?.availableMb ?? Math.round(freemem() / 1024 ** 2)
+    const cpuPercent = sampleCpu()
+    return {
+      ...(cpuPercent === undefined ? {} : { cpuPercent }),
+      ram: { usedMb: Math.max(0, totalMb - availableMb), totalMb },
+      ...(gpuSample.gpu ? { gpu: gpuSample.gpu } : {})
+    }
+  }
 
   // A setting the host cannot read (a new key before the manifest reloads) reads as empty, so
   // the panel keeps working on the defaults instead of failing the whole list.
@@ -256,6 +273,18 @@ export default function activate(orca: OrcaWorkerApi): void {
   const listed = new Map<string, Job>()
   // Jobs stopped from the panel: when their process is gone they were cancelled, not ended or failed.
   const cancelled = new Set<string>()
+  const cancelledReady = orca.storage.get(CANCELLED_KEY).then((stored) => {
+    if (Array.isArray(stored)) for (const key of stored) if (typeof key === 'string') cancelled.add(key)
+  }).catch(() => undefined)
+  async function rememberCancelled(jobs: Job[]): Promise<void> {
+    if (!jobs.length) return
+    await changeHistory(async () => {
+      await cancelledReady
+      for (const job of jobs) cancelled.add(runKey(job))
+      for (const key of [...cancelled].slice(0, Math.max(0, cancelled.size - HIDDEN_KEPT))) cancelled.delete(key)
+      await store(CANCELLED_KEY, [...cancelled]).catch(() => undefined)
+    })
+  }
   const readEnded = async (): Promise<Job[]> => {
     const stored = await orca.storage.get(ENDED_KEY)
     // An older version could keep one process twice.
@@ -299,9 +328,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     () => language(Intl.DateTimeFormat().resolvedOptions().locale)
   ))
 
-  const report = async (jobs: Job[], now: number, locale: string) => {
+  const report = async (jobs: Job[], now: number, locale: string, queue: Queue) => {
     try {
-      await orca.host.call('statusBar.update', statusBar(jobs, now, locale))
+      await orca.host.call('statusBar.update', statusBar(jobs, now, locale, queue))
     } catch (cause) {
       // Not in the desktop app, or an Orca without the item: the panel still works.
       console.warn(`status bar not updated: ${cause instanceof Error ? cause.message : String(cause)}`)
@@ -336,6 +365,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     // A workspace opened or closed since the last read: watch the folders that now match.
     if (watched.join('\n') !== watching) void rewatch()
     const history = await readHistory()
+    await cancelledReady
     const now = Date.now()
     const agentSetting = await setting('agentSeconds')
     const agentSeconds = agentSetting === '' ? MIN_PROCESS_MS / 1000 : Number(agentSetting)
@@ -367,13 +397,13 @@ export default function activate(orca: OrcaWorkerApi): void {
         await store(ENDED_KEY, ended)
       }
     }
-    const finished = [...seen.values()].filter((job) => !live.has(job.path) && !job.merged).map((job): Job => ({ ...job, status: cancelled.has(job.path) ? 'cancelled' : 'ended', modifiedAt: now, lastLine: '', steps: closePhases(job.steps, lastRead) }))
+    const finished = [...seen.values()].filter((job) => !live.has(job.path) && !job.merged).map((job): Job => ({ ...job, status: cancelled.has(runKey(job)) ? 'cancelled' : 'ended', modifiedAt: now, lastLine: '', steps: closePhases(job.steps, lastRead) }))
     if (finished.length > 0) {
       // A part of a command that goes on, or the command while a known one runs inside it, has not
       // ended: its shell is the job, listed once when it does. The part still sets its own norm.
-      const goesOn = (job: Job) => !cancelled.has(job.path) && job.shell !== undefined && alive(job.shell.pid, job.shell.startedAt)
+      const goesOn = (job: Job) => !cancelled.has(runKey(job)) && job.shell !== undefined && alive(job.shell.pid, job.shell.startedAt)
       await remember(finished.filter(goesOn), history)
-      const over = finished.filter((job) => !goesOn(job) && job.modifiedAt - job.startedAt >= MIN_PROCESS_MS)
+      const over = finished.filter((job) => !goesOn(job) && (job.status === 'cancelled' || job.modifiedAt - job.startedAt >= MIN_PROCESS_MS))
       const again = new Set(over.map((job) => job.path))
       ended = [...over, ...ended.filter((job) => !again.has(job.path))].slice(0, ENDED_KEPT)
       await store(ENDED_KEY, ended)
@@ -395,11 +425,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     const ownNames = parseNames(nameSetting)
     describeJobs(jobs, agents, ownNames)
     const tickets = readTickets()
-    markQueued(visible, tickets, procs, now)
-    const queue = queueOf(tickets, visible, procs, readMemory(), cpus().length, now)
+    const memory = readMemory()
+    const machine = readMachine(memory)
+    const queue = queueOf(tickets, visible, procs, memory, cpus().length, now, machine.gpu, machine.cpuPercent)
+    markQueued(visible, tickets, procs, now, queue)
     // A run stopped from the panel whose script wrote no end line: it was cancelled, it did not stall.
     for (const job of visible) {
-      if (cancelled.has(job.path) && (job.status === 'running' || job.status === 'idle') && (job.pid === undefined || !alive(job.pid, job.startedAt))) {
+      if (cancelled.has(runKey(job)) && (job.pid === undefined || !alive(job.pid, job.processStartedAt ?? job.startedAt))) {
         job.status = 'cancelled'
         for (const step of job.steps) if (step.state === 'running') step.state = 'cancelled'
         for (const step of job.steps) if (step.state === 'pending') step.state = 'skipped'
@@ -420,7 +452,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       : null
     const keep = visible.filter((job) => job.status === 'running').map(runKey)
     const finishedCount = visible.length - keep.length
-    const listing = { jobs, dirs: watched, readAt: now, finishedCount, cleanupError: cleaned?.error, queue }
+    const listing = { jobs, dirs: watched, readAt: now, finishedCount, cleanupError: cleaned?.error, queue, machine }
     let index: JobHistory | undefined
     const snapshot: Snapshot = {
       listing, through: now, keep, finished: finishedCount,
@@ -434,7 +466,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
     last = snapshot
-    await report(jobs, now, locale)
+    await report(jobs, now, locale, queue)
     return snapshot
   }
 
@@ -495,6 +527,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
   orca.panels.handle('usage.refresh', readUsageNow)
   orca.panels.handle('jobs.list', async () => toPanel((await readLatest()).listing))
+  orca.panels.handle('jobs.machine', () => readMachine())
   orca.panels.handle('jobs.history', async (query) => {
     const snapshot = await readLatest()
     const result: HistoryListing = { ...snapshot.listing, ...snapshot.index().find(query) }
@@ -521,10 +554,33 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('jobs.stop', async ({ path }) => {
     const job = listed.get(path)
     if (!job || job.status !== 'running' || job.pid === undefined) throw Object.assign(new Error('Not a running job with a process'), { code: 'not_stoppable' })
-    const stopped = stopTree(job.pid, job.shell?.pid === job.pid ? job.shell.startedAt : job.startedAt)
-    if (stopped > 0) cancelled.add(path)
-    last = undefined
-    changed()
+    const processStart = job.processStartedAt ?? (job.shell?.pid === job.pid ? job.shell.startedAt : undefined)
+    const stopped = await stopJob(job.pid, processStart ?? job.startedAt, processStart !== undefined || path.startsWith('proc:'))
+    if (stopped > 0) {
+      await rememberCancelled([job])
+      await inFlight?.catch(() => undefined)
+    }
+    filesChanged()
+    return { stopped }
+  })
+  orca.panels.handle('jobs.queue.move', async ({ pid, order, direction }) => {
+    if (direction !== 'up' && direction !== 'down') return { moved: false }
+    const moved = await moveWaitingTicket(pid, order, direction)
+    if (moved) {
+      await inFlight?.catch(() => undefined)
+      filesChanged()
+    }
+    return { moved }
+  })
+  orca.panels.handle('jobs.queue.stop', async ({ pid, order }) => {
+    const ticket = readTickets().find((entry) => entry.pid === pid && entry.order === order)
+    if (!ticket) return { stopped: 0 }
+    const stopped = await stopJob(ticket.pid, ticket.processStartedAt ?? ticket.order, ticket.processStartedAt !== undefined)
+    if (stopped > 0) {
+      await rememberCancelled([...listed.values()].filter((job) => job.pid === pid && job.status === 'running'))
+      await inFlight?.catch(() => undefined)
+      filesChanged()
+    }
     return { stopped }
   })
   orca.panels.handle('jobs.tail', async ({ path, lines }) => {
@@ -547,7 +603,17 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { text: recorded?.split('\n').slice(-count).join('\n') ?? '', file: 'process' }
     }
     // Only logs in the watched folders: the panel never reads an arbitrary file.
-    const inside = (await dirs()).some((dir) => path.startsWith(`${dir}/`) && !path.includes('/../'))
+    const watched = await dirs()
+    let inside = false
+    try {
+      const file = realpathSync(path)
+      inside = watched.some((dir) => {
+        const fromDir = relative(dir, file)
+        return fromDir !== '' && fromDir !== '..' && !fromDir.startsWith(`..${sep}`) && !isAbsolute(fromDir)
+      })
+    } catch {
+      // The log went away after the list, or the requested path cannot be opened.
+    }
     if (!inside) throw Object.assign(new Error('Not a watched log'), { code: 'not_watched' })
     const count = Math.min(Math.max(lines, 1), 400)
     const logs = listed.get(path)?.logs

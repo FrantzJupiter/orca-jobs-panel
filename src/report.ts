@@ -2,7 +2,7 @@
 // ends. Pure functions of the jobs, so tests check them without a host.
 import { about, clock, duration } from './format'
 import { translate, type Message } from './locale'
-import type { Job, JobStatus, Tally } from './protocol'
+import type { Job, JobStatus, Queue, Tally } from './protocol'
 
 export const STATUS_ITEM = 'jobs'
 /** A failure stays on the status bar this long after it ended, then the item goes quiet. */
@@ -58,21 +58,25 @@ function runningLine(job: Job, now: number, locale: string): string {
  * The status bar item: what runs, with its progress, else a recent failure, else hidden. Pressing
  * it opens the right sidebar, where the panel is.
  */
-export function statusBar(jobs: Job[], now: number, locale = 'pt-BR'): StatusBarUpdate {
-  const running = jobs.filter((job) => job.status === 'running')
+export function statusBar(jobs: Job[], now: number, locale = 'pt-BR', queue?: Queue): StatusBarUpdate {
+  const running = jobs.filter((job) => job.status === 'running' && !job.queued)
+  const waiting = queue?.entries.filter((entry) => entry.state === 'waiting') ?? []
+  const queued = waiting.length ? translate(locale, '{count} na fila', { count: waiting.length }) : ''
   const failed = jobs.filter((job) => job.status === 'failed' && now - job.modifiedAt < FAILURE_SHOWN_MS)
   const id = STATUS_ITEM
   const failures = failed.length ? `\n\n${translate(locale, 'Falhou há pouco:')}\n${failed.map((job) => `✗ ${title(job)}${job.reason ? ` — ${job.reason}` : ''}`).join('\n')}` : ''
-  if (running.length > 0) {
+  if (running.length > 0 || waiting.length > 0) {
     const only = running.length === 1 ? running[0] : undefined
     const progress = only?.estimate && !only.estimate.overdue ? ` ${Math.round(only.estimate.progress * 100)}%` : ''
-    const text = only ? `${short(title(only))}${progress}` : translate(locale, '{count} jobs rodando', { count: running.length })
+    const active = only ? `${short(title(only))}${progress}` : running.length ? translate(locale, '{count} jobs rodando', { count: running.length }) : ''
+    const text = [active, queued, failed.length ? `✗ ${failed.length}` : ''].filter(Boolean).join(' · ')
+    const lines = [...running.map((job) => runningLine(job, now, locale)), ...waiting.map((entry) => `◷ ${entry.title}`)]
     return {
       id,
-      text: failed.length ? `${text} · ✗ ${failed.length}` : text,
+      text,
       icon: 'activity',
-      tone: failed.length ? 'danger' : 'accent',
-      tooltip: hint(`${running.map((job) => runningLine(job, now, locale)).join('\n')}${failures}`, locale),
+      tone: failed.length ? 'danger' : running.length ? 'accent' : 'warning',
+      tooltip: hint(`${lines.join('\n')}${failures}`, locale),
       visible: true
     }
   }

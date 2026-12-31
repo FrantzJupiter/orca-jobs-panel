@@ -7,7 +7,7 @@ import { cleanCommand, skeleton, workOf } from './command'
 import { readOutput } from './jobs'
 import { commandWords, namesForLocale, parseNames, titleOf } from './names'
 import { describeJobs, unsettled } from './origin'
-import { commandOf, findRunning, jobOf } from './procs'
+import { commandOf, findRunning, jobOf, windowsArgs, windowsCreationTime, type Proc } from './procs'
 import type { Job } from './protocol'
 import { statusBar, TOOLTIP_MAX } from './report'
 
@@ -208,6 +208,22 @@ test('the status bar tooltip never passes what Orca accepts', () => {
 test('a shell line that ends another way still tells its command', () => {
   const line = `source /h/.claude/shell-snapshots/s.sh 2>/dev/null || true && eval 'bun run verify & sleep 1' && echo done`
   assert.equal(commandOf({ pid: 1, ppid: 0, startedAt: 0, args: ['/bin/bash', '-c', line] }), 'bun run verify & sleep 1')
+})
+
+test('Windows command lines preserve quotes and attribute PowerShell children to an agent', () => {
+  const time = Date.now()
+  assert.equal(windowsCreationTime('/Date(1798693489962)/'), 1798693489962)
+  assert.equal(windowsCreationTime('not a date'), undefined)
+  assert.deepEqual(windowsArgs('"C:\\Program Files\\PowerShell\\pwsh.exe" -NoProfile -Command "bun run build --cwd \\\"C:\\work tree\\\""'), [
+    'C:\\Program Files\\PowerShell\\pwsh.exe', '-NoProfile', '-Command', 'bun run build --cwd "C:\\work tree"'
+  ])
+  const procs = new Map<number, Proc>([
+    [10, { pid: 10, ppid: 1, startedAt: time - 60_000, args: ['C:\\Program Files\\nodejs\\node.exe', 'C:\\tools\\claude.exe'] }],
+    [11, { pid: 11, ppid: 10, startedAt: time - 50_000, args: ['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-NoProfile', '-NonInteractive', '-Command', 'bun run build --cwd "C:\\work tree"'] }],
+    [12, { pid: 12, ppid: 11, startedAt: time - 45_000, args: ['C:\\Program Files\\nodejs\\bun.exe', 'run', 'build'] }]
+  ])
+  const found = findRunning(['bun run build'], '/missing', procs, { now: time, agentMinMs: 0 })
+  assert.deepEqual(found.map(({ command, asked, session }) => [command, asked, session.agent]), [['bun run build', 'bun run build --cwd "C:\\work tree"', 'claude']])
 })
 
 test('a known command inside an agent command carries the shell, so the two end as one job', () => {

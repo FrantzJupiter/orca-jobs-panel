@@ -11,7 +11,7 @@ them, how much is left of each agent's usage limits.
 
 ## Features
 
-- **Finds jobs on its own.** Commands from Claude, Codex and other agents, processes on Linux, and
+- **Finds jobs on its own.** Commands from Claude, Codex and other agents, processes on Linux and Windows, and
   log files, even when they were started outside the panel.
 - **Grouped by conversation**, so you know who asked for each command and what it is for.
 - **Progress and time left**, estimated from earlier runs of the same command.
@@ -19,8 +19,8 @@ them, how much is left of each agent's usage limits.
 - **Agent usage at a glance**: the 5-hour, weekly or monthly limits of Claude, Codex, Gemini and the other
   plans Orca reads, in one compact line each. Hide it with one press.
 - **Search across the whole history**, by name, command, project, agent or failure.
-- **A queue for heavy commands**, so several agents do not exhaust the machine's memory together.
-- **Each agent's limits**, with how much is left and when they reset.
+- **A queue for heavy commands**, with priority controls, cancellation and resource-aware scheduling.
+- **Machine resources at a glance**, with CPU, RAM and supported GPU and VRAM readings in a collapsible section.
 - **Status bar and notifications** that work with the panel closed.
 - **Portuguese and English**, following Orca's language.
 
@@ -30,16 +30,19 @@ Longrun requires Orca 1.4.274 or later. In **Settings → Plugins**, search the 
 **Longrun** by **frantzjupiter**, or install from GitHub (use `orca-ide` outside an Orca terminal on Linux):
 
 ```sh
-orca plugin install FrantzJupiter/orca-jobs-panel@v0.15.1
+orca plugin install FrantzJupiter/orca-jobs-panel@v0.16.0
 ```
 
 Review the requested access, then open **Jobs** in the right sidebar.
 
 ## Queue
 
-`jobrun` runs a command with its log in the panel and, when it is heavy, waits until it fits in memory.
-The **Queue** card of the panel opens to what runs, what waits and why.
-Clone this repository and link its commands (they need Node 18 or later):
+`jobrun` streams a command into the panel. The queue uses available RAM, CPU load, past measurements
+and a desktop memory reserve to decide when managed work can start. The **Queue** card shows
+what runs, what waits and why. Move waiting entries with the arrow controls or open a job to see
+its command, folder, output and stop control. The **Resources** section can be collapsed independently.
+
+Clone this repository to use its Node 18+ CLI. On Linux and macOS:
 
 ```sh
 ln -s "$PWD/bin/jobrun" "$PWD/bin/longrun" ~/.local/bin/
@@ -47,7 +50,22 @@ jobrun -- npm test     # waits for its turn, then runs
 longrun status         # free memory, the queue, and what is left of each plan
 ```
 
-To send the heavy commands of Claude Code and Codex through it without asking them to:
+On Windows, run from the checkout:
+
+```powershell
+.\bin\jobrun.cmd --queue -- bun test
+.\bin\longrun.cmd status
+```
+
+For an opt-in Python workload that follows `LONGRUN_DEVICE` (`gpu` or `cpu`), use
+`longrun run --gpu auto --vram 4096 -- python train.py`. Auto uses CUDA only when `nvidia-smi` and
+the selected Python environment can allocate and synchronize a PyTorch CUDA tensor; otherwise the
+script runs with `LONGRUN_DEVICE=cpu`. The script must implement that CPU path. `--gpu required`
+fails before launching if that runtime is unavailable. GPU flags accept only a direct Python script
+command; ordinary build and test commands stay CPU work. On Windows the installed local GPU helper
+is used when present, preserving its cross-agent GPU lock.
+
+On POSIX shells, install the hook to send heavy Claude Code and Codex commands through the queue:
 
 ```sh
 longrun hooks install      # `uninstall` takes it out; your other hooks stay
@@ -60,21 +78,20 @@ it, add to your `AGENTS.md` or `CLAUDE.md`:
 
 > Before heavy or long work, or before starting subagents, run `longrun status` and follow its advice.
 
-Nothing needs to be set up. The first time it opens, the panel lists what Claude and Codex ran in the last
+Process discovery works without setting up the CLI. The first time it opens, the panel lists what Claude and Codex ran in the last
 24 hours, and from then on any command an agent runs for 20 seconds or more.
 
-| | Linux | macOS and Windows |
+| Source | Linux and Windows | macOS |
 | --- | --- | --- |
-| Claude | While it runs, with steps and stop | While it runs |
-| Codex | While it runs, with steps and stop | When it ends |
-| Gemini, OpenCode, Cursor, Aider and the others Orca runs | While it runs | Through `jobrun` on macOS, or a watched log |
+| Managed jobs and watched logs | Live status, output and process controls where the PID is known | Live status and output |
+| Local agent processes | Live discovery and stop for identified commands | Claude and Codex transcript history |
 
-On Linux, Longrun finds commands in `/proc`. Elsewhere it reads them from the local records of Claude and Codex.
+The CLI works with the CPU and RAM queue on all three systems. Its GPU path uses NVIDIA CUDA.
 
 ## Privacy
 
 Your jobs, logs and transcripts stay on your machine: **Longrun sends them nowhere**. It runs as a
-trusted Node worker that reads watched log folders, Linux process metadata, and local Claude and Codex
+trusted Node worker that reads watched log folders, local process and resource metadata, and local Claude and Codex
 transcripts.
 
 For the usage section it runs `orca account list` and, when Orca cannot read Antigravity, `agy -p /usage`,
@@ -97,7 +114,7 @@ Clearing the panel history only hides finished runs.
 ```mermaid
 flowchart LR
   L[Log files and run folders] --> W
-  P[Linux processes] --> W
+  P[Local processes and resources] --> W
   T[Agent transcripts] --> W
   W[Node worker] <--> Panel[Sidebar panel]
   W --> S[Status bar and notifications]

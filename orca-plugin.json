@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "jobs-panel",
   "name": "Longrun: Agent Jobs & Usage",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "description": "Watch the background jobs and long-running commands your coding agents start: builds, tests and logs, with live progress, time left and the reason for a failure. Also shows agent usage against the usage limits of Claude, Codex, Gemini and other plans.",
   "author": { "name": "FrantzJupiter", "url": "https://github.com/FrantzJupiter" },
   "homepage": "https://github.com/FrantzJupiter/orca-jobs-panel#readme",
@@ -49,7 +49,7 @@
       {
         "key": "watch",
         "title": "Comandos a acompanhar",
-        "description": "Comandos longos que não escrevem log (o build do exe, por exemplo) são achados em /proc: uma linha por trecho da linha de comando; o comando entra na lista com o agente que o iniciou. Vazio usa os padrões.",
+        "description": "Comandos longos que não escrevem log (como um build) são achados na lista de processos do Linux ou do Windows. Use uma linha por trecho do comando. Vazio usa os padrões.",
         "type": "string",
         "multiline": true,
         "default": "tauri build\ncargo build\ncargo test\nbun run build\nbuild-desktop\nci-local\nplaywright test\nvitest\ndocker build\ndocker compose build\nnpm run build\nnpm test\nyarn build\nyarn test\nbun test\nnext build\nvite build\nturbo run\njest\ncypress run\npytest\ngo build\ngo test\ngradlew\ngradle build\nmvn \ndotnet build\ndotnet test\ncmake --build\ndocker buildx build"
@@ -57,7 +57,7 @@
       {
         "key": "agentSeconds",
         "title": "Comandos dos agentes",
-        "description": "Comandos longos em sessões de agentes detectáveis no Linux aparecem após este tempo. Comandos já acompanhados aparecem uma vez. 0 desativa.",
+        "description": "Comandos longos em sessões de agentes detectáveis aparecem após este tempo. Comandos já acompanhados aparecem uma vez. 0 desativa.",
         "type": "integer",
         "default": 20
       },

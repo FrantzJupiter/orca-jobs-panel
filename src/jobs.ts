@@ -7,7 +7,7 @@
 // the step logs alone, in the order they were created.
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, isAbsolute, join, normalize, parse, sep } from 'node:path'
 import { commandWords, titleOf, whatOf, type NameRule } from './names'
 import { alive, commandFamily, readProcs, runsUnder, type Proc } from './procs'
 import { isMinor, workOf } from './command'
@@ -44,7 +44,8 @@ const STEP_TAIL_BYTES = 8 * 1024
 export function expandDirs(setting: string, workspaces: string[] = []): string[] {
   const found = new Set<string>()
   for (const line of lines(setting)) {
-    const bases = line.startsWith('~/') ? [join(homedir(), line.slice(2))] : line.startsWith('/') ? [line] : workspaces.map((root) => join(root, line))
+    const fromHome = line.startsWith('~/') || (sep === '\\' && line.startsWith('~\\'))
+    const bases = fromHome ? [join(homedir(), line.slice(2))] : isAbsolute(line) ? [line] : workspaces.map((root) => join(root, line))
     for (const base of bases) for (const dir of glob(base)) found.add(realOrSelf(dir))
   }
   return [...found]
@@ -64,8 +65,10 @@ function realOrSelf(path: string): string {
 
 /** Expands `*` and `?` segment by segment; a path without them is kept when it is a folder. */
 function glob(path: string): string[] {
-  let current = ['/']
-  for (const segment of path.split('/').filter(Boolean)) {
+  const absolute = normalize(path)
+  const { root } = parse(absolute)
+  let current = [root]
+  for (const segment of absolute.slice(root.length).split(sep).filter(Boolean)) {
     if (!/[*?]/.test(segment)) {
       current = current.map((dir) => join(dir, segment))
       continue
@@ -244,6 +247,7 @@ interface Meta {
   cwd?: string
   pid?: number
   startedAt?: number
+  processStartedAt?: number
   exitCode?: number
   endedAt?: number
   /** The memory ceiling that ended it, in MB. */
@@ -280,6 +284,7 @@ function applyMeta(job: Job, metaPath: string): Job {
     if (family && family !== job.family) job.commandFamily = family
   }
   job.pid = meta.pid
+  if (typeof meta.processStartedAt === 'number') job.processStartedAt = meta.processStartedAt
   if (typeof meta.exitCode === 'number') {
     job.exitCode = meta.exitCode
     // A command that says nothing last wrote to its log when it began.
@@ -287,7 +292,7 @@ function applyMeta(job: Job, metaPath: string): Job {
     // SIGINT and SIGTERM end a shell with 130 and 143: stopped on purpose, not failed.
     job.status = meta.exitCode === 0 ? 'passed' : meta.exitCode === 130 || meta.exitCode === 143 ? 'cancelled' : 'failed'
   } else if (typeof meta.pid === 'number') {
-    job.status = alive(meta.pid, meta.startedAt ?? job.startedAt) ? 'running' : job.status === 'running' ? 'idle' : job.status
+    job.status = alive(meta.pid, job.processStartedAt ?? meta.startedAt ?? job.startedAt) ? 'running' : job.status === 'running' ? 'idle' : job.status
   }
   return job
 }

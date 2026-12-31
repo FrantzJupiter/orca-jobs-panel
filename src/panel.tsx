@@ -59,6 +59,7 @@ const notice = atom<string | null>(null)
 const queueOpen = atom<boolean | null>('queueOpen', null, { persist: 'plugin' })
 /** The command of the queue whose details are open, by pid. */
 const queueEntry = atom(0)
+const queueBusy = atom<number[]>([])
 
 /** Conversations whose additional jobs the user opened in this panel. */
 const expanded = atom<string[]>([])
@@ -79,7 +80,9 @@ const sweep = atom({ from: 0, to: 0 })
 /** How much of each agent's plan is used; null until the first reading. */
 const usage = atom<UsageLine[] | null>(null)
 const usageShown = atom('usage', true, { persist: 'plugin' })
+const machineShown = atom('machine', true, { persist: 'plugin' })
 let usageTimer: ReturnType<typeof setInterval> | undefined
+let machineTimer: ReturnType<typeof setInterval> | undefined
 
 /** What a pressed refresh button shows, until it goes back to its icon. */
 type Refreshing = 'idle' | 'busy' | 'done' | 'failed'
@@ -427,6 +430,14 @@ async function loadUsage(now = false): Promise<boolean> {
   }
 }
 
+async function loadMachine(): Promise<void> {
+  try {
+    const machine = await plugin.request('jobs.machine')
+    const current = read(listing)
+    if (current) set(listing, { ...current, answer: { ...current.answer, machine } })
+  } catch { /* Retain the last machine reading if a refresh fails. */ }
+}
+
 /** Runs the reading a refresh button asks for, and shows on the button that it runs and how it went. */
 async function pressRefresh(state: typeof jobsRefresh, load: () => Promise<boolean>): Promise<void> {
   if (read(state) === 'busy') return
@@ -537,10 +548,12 @@ export function setup(ctx: PanelContext): () => void {
   void refresh()
   void loadUsage()
   usageTimer = setInterval(() => void loadUsage(), USAGE_MS)
+  machineTimer = setInterval(() => { if (!closed && read(ctx.visible) && read(machineShown)) void loadMachine() }, 5_000)
   return () => {
     closed = true
     searching++
     clearInterval(usageTimer)
+    clearInterval(machineTimer)
     for (const timer of endingTimers.values()) clearTimeout(timer)
     endingTimers.clear()
     plays.clear()
@@ -1005,8 +1018,10 @@ function RunningCard({ job, now }: { job: Job; now: number }) {
       <JobIdentity job={job} />
       {job.queued ? (
         <Text size="xs" muted>
-          {job.queued.behind ? t('Atrás de: {job}', { job: job.queued.behind }) : t('Esperando memória livre')}
-          {job.queued.leftMs ? ` · ${t('falta {time}', { time: about(job.queued.leftMs) })}` : ''}
+          {job.queued.reason && job.queued.reason !== 'memory' && job.queued.reason !== 'ahead' ? t(WHY[job.queued.reason])
+            : job.queued.reason === 'memory' ? t('Esperando memória livre')
+            : job.queued.behind ? t('Atrás de: {job}', { job: job.queued.behind }) : t('Na fila')}
+          {job.queued.leftMs && (!job.queued.reason || job.queued.reason === 'ahead') ? ` · ${t('falta {time}', { time: about(job.queued.leftMs) })}` : ''}
         </Text>
       ) : <RunningProgress job={job} now={now} />}
       {failing ? <Text size="xs" tone="warning" weight="medium">{t('Já teve falha, mas continua rodando')}</Text> : null}
@@ -1398,6 +1413,32 @@ function Usage() {
   )
 }
 
+function MachineUsage({ machine }: { machine: NonNullable<JobListing['machine']> }) {
+  const shown = read(machineShown)
+  const label = t(shown ? 'Ocultar uso da máquina' : 'Mostrar uso da máquina')
+  const percent = (value: number | undefined) => value === undefined ? '—' : `${Math.round(value)}%`
+  const capacity = (used: number, total: number) => `${gigabytes(used)} / ${gigabytes(total)} GB`
+  const gpu = machine.gpu
+  const readings = [
+    ['CPU', percent(machine.cpuPercent)],
+    ['RAM', capacity(machine.ram.usedMb, machine.ram.totalMb)],
+    ['GPU', gpu ? percent(gpu.utilization) : t('Indisponível')],
+    ['VRAM', gpu ? capacity(Math.max(0, gpu.totalMb - gpu.freeMb), gpu.totalMb) : '—']
+  ]
+  return <Box gap="xs">
+    <Row justify="between" gap="sm">
+      <Text size="xs" muted weight="semibold">{t('Uso da máquina').toLocaleUpperCase(env.locale)}</Text>
+      <IconButton icon={shown ? 'collapse' : 'expand'} label={label} tooltip={label} size="xs" onPress={() => onFrame(() => set(machineShown, !shown))} />
+    </Row>
+    {shown ? <Grid columns={2} gap="xs">
+      {readings.map(([resource, value]) => <Row justify="between" gap="xs">
+        <Text size="xs" muted>{resource}</Text>
+        <Text size="xs" weight="medium">{value}</Text>
+      </Row>)}
+    </Grid> : null}
+  </Box>
+}
+
 // ── Queue ──────────────────────────────────────────────────────────────────────────────────
 
 const gigabytes = (mb: number) => (mb / 1024).toLocaleString(env.locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
@@ -1407,7 +1448,9 @@ const WHY: Record<Exclude<NonNullable<QueueEntry['reason']>, 'memory'>, Message>
   'self-alone': 'Precisa rodar sozinho',
   alone: 'O atual precisa rodar sozinho',
   cpu: 'Processador ocupado',
-  pressure: 'Pouca memória no momento'
+  pressure: 'Pouca memória no momento',
+  'gpu-busy': 'GPU ocupada',
+  'gpu-memory': 'Memória de GPU insuficiente'
 }
 
 function whyQueued({ reason, needMb = 0 }: QueueEntry, usableMb = 0): string {
@@ -1416,27 +1459,54 @@ function whyQueued({ reason, needMb = 0 }: QueueEntry, usableMb = 0): string {
 }
 
 /** A command of the queue: a press anywhere on it shows what it runs, where and what is set aside for it. */
-function QueueRow({ entry, place, usableMb }: { entry: QueueEntry; place: number; usableMb?: number }) {
+function QueueRow({ entry, place, usableMb, firstWaiting, lastWaiting }: { entry: QueueEntry; place: number; usableMb?: number; firstWaiting: boolean; lastWaiting: boolean }) {
   const active = entry.state === 'running'
   const isOpen = read(queueEntry) === entry.pid
+  const busy = read(queueBusy).includes(entry.pid)
+  const setBusy = (value: boolean) => set(queueBusy, value ? [...new Set([...read(queueBusy), entry.pid])] : read(queueBusy).filter((pid) => pid !== entry.pid))
   const detail = active ? entry.usedMb > 0 ? t('usa {size} GB', { size: gigabytes(entry.usedMb) }) : '' : whyQueued(entry, usableMb)
   const left = entry.leftMs === undefined ? '' : entry.leftMs > 0 ? t('falta {time}', { time: about(entry.leftMs) }) : t('Passou do previsto')
   const kept = active ? entry.reservedMb : entry.needMb
   const facts = [
-    ...(entry.cwd ? [{ label: t('Pasta'), value: entry.cwd.split('/').slice(-2).join('/') }] : []),
-    { label: t(active ? 'Início' : 'Na fila desde'), value: clockLocal(entry.since) },
+    ...(entry.cwd ? [{ label: t('Pasta'), value: entry.cwd }] : []),
+    { label: t(active ? 'Início' : 'Na fila desde'), value: clockLocal(active ? entry.since : entry.order ?? entry.since) },
+    ...(entry.resource ? [{ label: t('Recurso'), value: t(entry.resource === 'gpu' ? 'GPU' : 'CPU') }] : []),
+    ...(entry.vramMb ? [{ label: t('VRAM necessária'), value: `${gigabytes(entry.vramMb)} GB` }] : []),
     ...(kept ? [{ label: t(active ? 'Memória reservada' : 'Memória necessária'), value: `${gigabytes(kept)} GB` }] : []),
     ...(entry.expectedMs ? [{ label: t('Costuma levar'), value: about(entry.expectedMs) }] : [])
   ]
+  const move = async (direction: 'up' | 'down') => {
+    setBusy(true)
+    try {
+      const result = await plugin.request('jobs.queue.move', { pid: entry.pid, order: entry.order ?? entry.since, direction })
+      if (!result.moved) set(notice, t('A posição da fila mudou; atualize e tente de novo.'))
+      else set(notice, null)
+      await refresh()
+    } catch (cause) {
+      set(notice, t('Não consegui mover ({detail}).', { detail: cause instanceof Error ? cause.message : String(cause) }))
+    } finally { setBusy(false) }
+  }
+  const cancel = async () => {
+    setBusy(true)
+    try {
+      const { stopped } = await plugin.request('jobs.queue.stop', { pid: entry.pid, order: entry.order ?? entry.since })
+      set(notice, stopped ? t('Parando {title}…', { title: entry.title }) : t('O processo já tinha terminado.'))
+      await refresh()
+    } catch (cause) {
+      set(notice, t('Não consegui parar ({detail}).', { detail: cause instanceof Error ? cause.message : String(cause) }))
+    } finally { setBusy(false) }
+  }
   return (
     <Box gap="none">
-      <Pressable label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: entry.title })} onPress={() => onFrame(() => set(queueEntry, isOpen ? 0 : entry.pid))}>
+      <Box direction="row" align="start" gap="xs">
+        <Box grow minWidth={0}>
+        <Pressable label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: entry.title })} onPress={() => onFrame(() => set(queueEntry, isOpen ? 0 : entry.pid))}>
         <Box direction="row" align="start" gap="xs">
           <StatusMark mark={active ? '●' : String(place)} tone={active ? 'accent' : undefined} />
           <Box grow minWidth={0} gap="none">
             <Box direction="row" justify="between" align="start" gap="xs">
               <Box grow minWidth={0}><Text size="xs" weight="medium">{entry.title}</Text></Box>
-              <Box shrink={false}><Text size="xs" muted>{left || <RelativeTime at={entry.since} />}</Text></Box>
+              <Box shrink={false}><Text size="xs" muted>{left || <RelativeTime at={active ? entry.since : entry.order ?? entry.since} />}</Text></Box>
               <Chevron open={isOpen} />
             </Box>
             {/* The reason on its own line: beside a long project name it would be cut. */}
@@ -1445,6 +1515,13 @@ function QueueRow({ entry, place, usableMb }: { entry: QueueEntry; place: number
           </Box>
         </Box>
       </Pressable>
+        </Box>
+        <Row gap="none">
+          {!active ? <IconButton icon="collapse" label={t('Mover {title} para cima', { title: entry.title })} tooltip={t('Mover para cima')} size="xs" disabled={busy || firstWaiting} onPress={() => void move('up')} /> : null}
+          {!active ? <IconButton icon="expand" label={t('Mover {title} para baixo', { title: entry.title })} tooltip={t('Mover para baixo')} size="xs" disabled={busy || lastWaiting} onPress={() => void move('down')} /> : null}
+          <IconButton icon="stop" label={t('Cancelar {title}', { title: entry.title })} tooltip={t('Cancelar')} size="xs" disabled={busy} onPress={() => void cancel()} />
+        </Row>
+      </Box>
       {isOpen ? (
         <Box paddingX="sm" paddingY="sm" gap="md">
           {entry.command ? <Field label={t('Comando')}><CodeView code={entry.command} language="bash" wrap maxHeight="sm" label={t('Comando')} /></Field> : null}
@@ -1460,6 +1537,7 @@ function QueueRow({ entry, place, usableMb }: { entry: QueueEntry; place: number
 /** Every heavy command of this user in the queue, in one card that is always there and opens with a press. */
 function QueueSection({ queue }: { queue: Queue }) {
   const active = queue.entries.filter(({ state }) => state === 'running').length
+  const waiting = queue.entries.filter(({ state }) => state === 'waiting')
   const waits = queue.entries.length - active
   const isOpen = read(queueOpen) ?? waits > 0
   const summary = [active ? `${active} ${t('rodando')}` : '', waits ? `${waits} ${t('na fila')}` : ''].filter(Boolean).join(' · ')
@@ -1476,14 +1554,17 @@ function QueueSection({ queue }: { queue: Queue }) {
           </Row>
           <Row justify="between" gap="sm">
             <Text size="xs" muted>{summary || t('Vazia')}</Text>
-            {queue.usableMb === undefined ? null : <Text size="xs" muted>{t('{size} GB livres', { size: gigabytes(queue.usableMb) })}</Text>}
+            <Box align="end" gap="none">
+              {queue.gpu ? <Text size="xs" muted>{t('{name}: {free} de {total} GB livres', { name: queue.gpu.name, free: gigabytes(queue.gpu.freeMb), total: gigabytes(queue.gpu.totalMb) })}</Text> : null}
+              {queue.usableMb === undefined ? null : <Text size="xs" muted>{t('{size} GB livres', { size: gigabytes(queue.usableMb) })}</Text>}
+            </Box>
           </Row>
         </Box>
       </Pressable>
       {!isOpen ? null : queue.entries.length ? queue.entries.map((entry, index) => (
         <Box gap="none">
           <Separator />
-          <QueueRow entry={entry} place={index - active + 1} usableMb={queue.usableMb} />
+          <QueueRow entry={entry} place={index - active + 1} usableMb={queue.usableMb} firstWaiting={entry.state === 'waiting' && waiting[0]?.pid === entry.pid} lastWaiting={entry.state === 'waiting' && waiting.at(-1)?.pid === entry.pid} />
         </Box>
       )) : (
         <Box gap="none">
@@ -1583,6 +1664,7 @@ export default function Panel() {
       </Box>
       <Notices problem={problem} cleanup={state?.answer.cleanupError} />
       {state?.answer.queue ? <QueueSection queue={state.answer.queue} /> : null}
+      {state?.answer.machine ? <MachineUsage machine={state.answer.machine} /> : null}
       <Sliding>
         {current === null ? (
           problem ? null : <Skeleton shape="block" label={t('Lendo os jobs')} />

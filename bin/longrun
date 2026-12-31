@@ -2,8 +2,8 @@
 "use strict";
 
 // src/cli/main.ts
-var import_node_fs11 = require("node:fs");
-var import_node_path13 = require("node:path");
+var import_node_fs13 = require("node:fs");
+var import_node_path15 = require("node:path");
 
 // src/cli/cap.ts
 var import_node_child_process = require("node:child_process");
@@ -187,10 +187,12 @@ function reportText(entries) {
 }
 
 // src/cli/hook.ts
-var import_node_os3 = require("node:os");
+var import_node_os5 = require("node:os");
 
 // src/cli/memory.ts
+var import_node_child_process2 = require("node:child_process");
 var import_node_fs4 = require("node:fs");
+var import_node_os2 = require("node:os");
 var import_node_path4 = require("node:path");
 var FLOOR_MB = 3072;
 var FLOOR_SHARE = 0.15;
@@ -208,7 +210,15 @@ var mb = (value) => Math.round((Number.isFinite(value) ? value : 0) / 1024);
 function readMemory(root = "/proc") {
   const info = read((0, import_node_path4.join)(root, "meminfo"));
   const available = kb(info, "MemAvailable");
-  if (!Number.isFinite(available)) return void 0;
+  if (!Number.isFinite(available)) {
+    if (root !== "/proc") return void 0;
+    const totalMb2 = Math.round((0, import_node_os2.totalmem)() / 1024 / 1024);
+    const availableMb = Math.round((0, import_node_os2.freemem)() / 1024 / 1024);
+    if (!totalMb2 || !availableMb) return void 0;
+    const asked2 = Number(process.env.LONGRUN_FLOOR_MB || NaN);
+    const floorMb = Number.isFinite(asked2) ? asked2 : Math.min(FLOOR_MB, Math.max(MIN_FLOOR_MB, Math.round(totalMb2 * FLOOR_SHARE)));
+    return { totalMb: totalMb2, availableMb, swapTotalMb: 0, swapFreeMb: 0, floorMb, pressure: 0 };
+  }
   const totalMb = mb(kb(info, "MemTotal"));
   const swapTotalMb = mb(kb(info, "SwapTotal"));
   const swapFreeMb = mb(kb(info, "SwapFree"));
@@ -229,6 +239,23 @@ function birthOf(pid, root = "/proc") {
   return stat ? stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] : void 0;
 }
 function treeMb(pid, root = "/proc") {
+  if ((0, import_node_os2.platform)() === "win32" && root === "/proc") {
+    try {
+      const rows = JSON.parse((0, import_node_child_process2.execFileSync)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "$p=Get-CimInstance Win32_Process; $m=Get-Process; $r=@(foreach($x in $p){$g=$m|Where-Object Id -eq $x.ProcessId; if($g){[pscustomobject]@{pid=$x.ProcessId;ppid=$x.ParentProcessId;mb=[math]::Round($g.WorkingSet64/1MB)}}}); $r|ConvertTo-Json -Compress"], { encoding: "utf8", timeout: 3e3 }));
+      const list = Array.isArray(rows) ? rows : [rows];
+      const children2 = /* @__PURE__ */ new Map();
+      for (const row of list) children2.set(row.ppid, [...children2.get(row.ppid) ?? [], row.pid]);
+      const pending2 = [pid];
+      let total2 = 0;
+      for (let next = pending2.pop(); next !== void 0; next = pending2.pop()) {
+        total2 += list.find((row) => row.pid === next)?.mb ?? 0;
+        pending2.push(...children2.get(next) ?? []);
+      }
+      return total2;
+    } catch {
+      return 0;
+    }
+  }
   const children = /* @__PURE__ */ new Map();
   let names;
   try {
@@ -374,6 +401,7 @@ function mayBeHeavy(command) {
 
 // src/procs.ts
 var import_node_fs5 = require("node:fs");
+var import_node_child_process3 = require("node:child_process");
 var import_node_path5 = require("node:path");
 var CLK_TCK = 100;
 var OTHER_AGENTS = {
@@ -421,8 +449,9 @@ var OTHER_AGENTS = {
   jcode: "jcode",
   reasonix: "Reasonix"
 };
-var SHELLS = /* @__PURE__ */ new Set(["bash", "sh", "zsh", "dash", "fish", "ksh", "ash"]);
+var SHELLS = /* @__PURE__ */ new Set(["bash", "sh", "zsh", "dash", "fish", "ksh", "ash", "powershell", "pwsh", "cmd"]);
 var INTERPRETER = /^(node|nodejs|bun|deno|python[\d.]*)$/;
+var processBase = (value) => import_node_path5.win32.basename(value).replace(/\.exe$/i, "").toLowerCase();
 function bootTime(root) {
   try {
     const line = (0, import_node_fs5.readFileSync)((0, import_node_path5.join)(root, "stat"), "utf8").split("\n").find((l) => l.startsWith("btime "));
@@ -436,7 +465,74 @@ function procStats(root, pid, boot) {
   const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
   return { pid, ppid: Number(rest[1]), startedAt: boot + Number(rest[19]) / CLK_TCK * 1e3 };
 }
-function readProcs(root = "/proc") {
+function windowsArgs(commandLine) {
+  const args = [];
+  let i = 0;
+  while (i < commandLine.length) {
+    while (/\s/.test(commandLine[i] ?? "")) i++;
+    if (i >= commandLine.length) break;
+    let arg = "", quoted = false;
+    while (i < commandLine.length && (quoted || !/\s/.test(commandLine[i] ?? ""))) {
+      let slashes = 0;
+      while (commandLine[i] === "\\") {
+        slashes++;
+        i++;
+      }
+      if (commandLine[i] === '"') {
+        arg += "\\".repeat(Math.floor(slashes / 2));
+        if (slashes % 2) {
+          arg += '"';
+          i++;
+        } else if (quoted && commandLine[i + 1] === '"') {
+          arg += '"';
+          i += 2;
+        } else {
+          quoted = !quoted;
+          i++;
+        }
+      } else {
+        arg += "\\".repeat(slashes);
+        if (i < commandLine.length && (quoted || !/\s/.test(commandLine[i] ?? ""))) arg += commandLine[i++];
+      }
+    }
+    args.push(arg);
+  }
+  return args;
+}
+function windowsCreationTime(value) {
+  const date = /^\/Date\((-?\d+)(?:[+-]\d+)?\)\/$/.exec(value);
+  const startedAt = date ? Number(date[1]) : Date.parse(value);
+  return Number.isFinite(startedAt) ? startedAt : void 0;
+}
+function readWindowsProcs() {
+  const procs = /* @__PURE__ */ new Map();
+  const script = '$ErrorActionPreference="Stop"; [Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CreationDate,CommandLine | ConvertTo-Json -Compress';
+  try {
+    const raw = (0, import_node_child_process3.execFileSync)("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 5e3, maxBuffer: 32 * 1024 * 1024 }).trim();
+    if (!raw) return procs;
+    const rows = JSON.parse(raw);
+    for (const row of Array.isArray(rows) ? rows : [rows]) {
+      if (!row.ProcessId || !row.CreationDate || !row.CommandLine) continue;
+      const startedAt = windowsCreationTime(row.CreationDate);
+      if (startedAt === void 0) continue;
+      const args = windowsArgs(row.CommandLine);
+      if (args.length) procs.set(Number(row.ProcessId), { pid: Number(row.ProcessId), ppid: Number(row.ParentProcessId), startedAt, args });
+    }
+  } catch {
+  }
+  for (const proc of procs.values()) {
+    const parent = procs.get(proc.ppid);
+    if (parent && (parent.pid === proc.pid || parent.startedAt > proc.startedAt)) proc.ppid = 0;
+  }
+  return procs;
+}
+var windowsAliveCache;
+function readProcs(root = process.platform === "win32" ? "windows://" : "/proc") {
+  if (root === "windows://") {
+    const procs2 = readWindowsProcs();
+    windowsAliveCache = { at: Date.now(), procs: procs2 };
+    return procs2;
+  }
   const boot = bootTime(root);
   const procs = /* @__PURE__ */ new Map();
   let names;
@@ -464,20 +560,28 @@ function cwdOf(root, pid) {
   }
 }
 function agentName(proc) {
-  const [first = "", second = ""] = proc.args.map((arg) => (0, import_node_path5.basename)(arg));
-  if (first === "claude" || second === "claude") return "Claude";
-  if (first === "codex" || second === "codex") return "Codex";
-  if (!INTERPRETER.test(first)) return OTHER_AGENTS[first];
+  const first = processBase(proc.args[0] ?? "");
+  if (first === "claude") return "Claude";
+  if (first === "codex") return "Codex";
+  if (!INTERPRETER.test(first)) return Object.hasOwn(OTHER_AGENTS, first) ? OTHER_AGENTS[first] : void 0;
   const script = proc.args.slice(1).find((arg) => !arg.startsWith("-"));
-  const name = script && (0, import_node_path5.basename)(script).replace(/\.[cm]?js$|\.py$/, "");
-  return name === "claude" ? "Claude" : name === "codex" ? "Codex" : name ? OTHER_AGENTS[name] : void 0;
+  const name = script && processBase(script).replace(/\.[cm]?js$|\.py$/, "");
+  return name === "claude" ? "Claude" : name === "codex" ? "Codex" : name && Object.hasOwn(OTHER_AGENTS, name) ? OTHER_AGENTS[name] : void 0;
 }
 function agentOf(proc) {
   const name = agentName(proc);
   return name === "Claude" ? "claude" : name === "Codex" ? "codex" : name ? "other" : void 0;
 }
 function bodyOf(proc) {
-  if (!SHELLS.has((0, import_node_path5.basename)(proc.args[0] ?? ""))) return void 0;
+  const shell = processBase(proc.args[0] ?? "");
+  if (!SHELLS.has(shell)) return void 0;
+  if (shell === "cmd" || shell === "powershell" || shell === "pwsh") {
+    const pattern = shell === "cmd" ? /^\/[ck]$/i : /^-(?:c|command|commandwithargs|e|ec|enc|encodedcommand)$/i;
+    const index = proc.args.findIndex((arg, at) => at > 0 && pattern.test(arg));
+    if (index < 0) return void 0;
+    const value = proc.args.slice(index + 1).join(" ");
+    return /^-(?:e|ec|enc|encodedcommand)$/i.test(proc.args[index]) ? Buffer.from(value, "base64").toString("utf16le") || void 0 : value || void 0;
+  }
   for (const [index, flag] of proc.args.entries()) {
     if (index === 0 || proc.args[index - 1] === "-o") continue;
     if (!flag.startsWith("-")) return void 0;
@@ -540,7 +644,8 @@ function repositoryOf(cwd) {
     const git = (0, import_node_path6.join)(dir, ".git");
     try {
       if ((0, import_node_fs6.statSync)(git).isDirectory()) return dir;
-      return /^gitdir: (.+)\/\.git\/worktrees\//.exec((0, import_node_fs6.readFileSync)(git, "utf8"))?.[1] ?? dir;
+      const linked = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/]/i.exec((0, import_node_fs6.readFileSync)(git, "utf8"))?.[1];
+      return linked ? (0, import_node_path6.resolve)(linked) : dir;
     } catch {
       if ((0, import_node_path6.dirname)(dir) === dir) return (0, import_node_path6.resolve)(cwd);
     }
@@ -582,10 +687,73 @@ function planFor(command, cwd) {
 }
 
 // src/cli/queue.ts
+var import_node_fs8 = require("node:fs");
+var import_node_os4 = require("node:os");
+var import_node_child_process5 = require("node:child_process");
+var import_node_path8 = require("node:path");
+
+// src/cli/gpu.ts
 var import_node_fs7 = require("node:fs");
-var import_node_os2 = require("node:os");
+var import_node_os3 = require("node:os");
 var import_node_path7 = require("node:path");
+var import_node_child_process4 = require("node:child_process");
+function helperPath() {
+  if ((0, import_node_os3.platform)() !== "win32") return void 0;
+  const script = (0, import_node_path7.join)((0, import_node_os3.homedir)(), ".claude", "skills", "gpu", "scripts", "gpu.py");
+  const python = (0, import_node_path7.join)((0, import_node_os3.homedir)(), "gpu-env", "Scripts", "python.exe");
+  return (0, import_node_fs7.existsSync)(script) && (0, import_node_fs7.existsSync)(python) ? script : void 0;
+}
+function helperPython() {
+  const path = (0, import_node_path7.join)((0, import_node_os3.homedir)(), "gpu-env", "Scripts", "python.exe");
+  return (0, import_node_fs7.existsSync)(path) ? path : void 0;
+}
+function cudaUsable(python, prefix = []) {
+  try {
+    const result = (0, import_node_child_process4.execFileSync)(python, [...prefix, "-c", "import torch; assert torch.cuda.is_available(); x=torch.ones(1,device='cuda'); torch.cuda.synchronize(); print(torch.cuda.get_device_name(0))"], {
+      encoding: "utf8",
+      timeout: 12e3,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"]
+    }).trim();
+    return result.length > 0;
+  } catch {
+    return false;
+  }
+}
+function processCreationTime(pid) {
+  if ((0, import_node_os3.platform)() !== "win32") return pid === process.pid ? Date.now() - Math.round(process.uptime() * 1e3) : void 0;
+  try {
+    const value = (0, import_node_child_process4.execFileSync)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$epoch=[DateTime]::new(1970,1,1,0,0,0,[DateTimeKind]::Utc); ([double](Get-Process -Id ${Math.trunc(pid)}).StartTime.ToUniversalTime().Subtract($epoch).TotalMilliseconds).ToString([cultureinfo]::InvariantCulture)`], { encoding: "utf8", timeout: 2500 }).trim();
+    const at = Number(value);
+    return Number.isFinite(at) && at > 0 ? Math.round(at) : void 0;
+  } catch {
+    return void 0;
+  }
+}
+
+// src/cli/queue.ts
 var UNKNOWN_MB = 2048;
+var ticketPosition = (ticket) => ticket.position ?? ticket.order;
+var comparePlace = (a, b) => ticketPosition(a) - ticketPosition(b) || a.order - b.order || (a.pid ?? Number.MAX_SAFE_INTEGER) - (b.pid ?? Number.MAX_SAFE_INTEGER);
+function orderedTickets(tickets) {
+  return [...tickets].sort((a, b) => a.state === b.state ? comparePlace(a, b) : a.state === "running" ? -1 : 1);
+}
+function readGpuStatus() {
+  try {
+    let row;
+    try {
+      row = (0, import_node_child_process5.execFileSync)("nvidia-smi", ["--query-gpu=name,memory.free,memory.total,utilization.gpu", "--format=csv,noheader,nounits"], { encoding: "utf8", timeout: 1500 }).trim().split(/\r?\n/)[0] ?? "";
+    } catch {
+      row = (0, import_node_child_process5.execFileSync)("nvidia-smi", ["--query-gpu=name,memory.free,memory.total", "--format=csv,noheader,nounits"], { encoding: "utf8", timeout: 1500 }).trim().split(/\r?\n/)[0] ?? "";
+    }
+    const [name, free, total, use] = row.split(",").map((part) => part.trim());
+    const freeMb = Number(free), totalMb = Number(total);
+    const utilization2 = Number(use);
+    return name && Number.isFinite(freeMb) && Number.isFinite(totalMb) ? { name, freeMb, totalMb, ...Number.isFinite(utilization2) && utilization2 >= 0 && utilization2 <= 100 ? { utilization: utilization2 } : {} } : void 0;
+  } catch {
+    return void 0;
+  }
+}
 var CORES_PER_JOB = 4;
 var PRESSURE_LIMIT = 10;
 var LOCK_STALE_MS = 1e4;
@@ -597,19 +765,23 @@ function reservationMb(needMb, currentMb) {
 function growthMb(running) {
   return running.reduce((sum, ticket) => sum + Math.max(0, (ticket.reservedMb ?? ticket.needMb ?? 0) - ticket.currentMb), 0);
 }
-function decide(own, others, memory, cores) {
+function decide(own, others, memory, cores, gpu, cpuPercent) {
   const running = others.filter((ticket) => ticket.state === "running");
   const needMb = own.needMb ?? UNKNOWN_MB;
   const usableMb = memory && Math.max(0, memory.availableMb - memory.floorMb - growthMb(running));
   const wait = (reason) => ({ go: false, reason, needMb, ...usableMb === void 0 ? {} : { usableMb } });
-  if (others.some((ticket) => ticket.state === "waiting" && ticket.order < own.order && !ticket.stuck)) return wait("ahead");
+  if (others.some((ticket) => ticket.state === "waiting" && comparePlace(ticket, own) < 0 && !ticket.stuck)) return wait("ahead");
+  if (own.resource === "gpu" && !gpu) return wait("gpu-busy");
+  if (own.resource === "gpu" && gpu && (own.vramMb ?? 0) > gpu.freeMb) return wait("gpu-memory");
+  if (own.resource === "gpu" && running.some((ticket) => ticket.resource === "gpu")) return wait("gpu-busy");
   if (running.length > 0 && (own.alone || !memory || running.some((ticket) => ticket.alone))) return wait("alone");
+  if (cpuPercent !== void 0 && cpuPercent >= 90) return wait("cpu");
   if (running.length >= Math.max(1, Math.floor(cores / CORES_PER_JOB))) return wait("cpu");
   if (usableMb !== void 0 && needMb > usableMb) return wait("memory");
   if (running.length > 0 && memory && memory.pressure > PRESSURE_LIMIT) return wait("pressure");
   return { go: true };
 }
-var sleep = (ms) => new Promise((resolve2) => setTimeout(resolve2, ms));
+var sleep = (ms) => new Promise((resolve3) => setTimeout(resolve3, ms));
 function alive(ticket) {
   if (ticket.birth) return birthOf(ticket.pid) === ticket.birth;
   try {
@@ -622,37 +794,46 @@ function alive(ticket) {
 function isTicket(value) {
   return typeof value === "object" && value !== null && "pid" in value && typeof value.pid === "number" && "order" in value && "state" in value;
 }
-var fileOf = (dir, pid) => (0, import_node_path7.join)(dir, `${pid}.json`);
+var fileOf = (dir, pid) => (0, import_node_path8.join)(dir, `${pid}.json`);
+var orderingOf = (dir) => (0, import_node_path8.join)(dir, "waiting-order.json");
+var identityOf = (pid, order) => `${pid}:${order}`;
 function readTickets(dir = queueDir()) {
   let names;
   try {
-    names = (0, import_node_fs7.readdirSync)(dir);
+    names = (0, import_node_fs8.readdirSync)(dir);
   } catch {
     return [];
   }
+  const ordered = readJson(orderingOf(dir));
+  const positions = /* @__PURE__ */ new Map();
+  if (Array.isArray(ordered)) ordered.forEach((identity, position) => {
+    if (typeof identity === "string") positions.set(identity, position);
+  });
   const tickets = [];
   for (const name of names) {
     if (!/^\d+\.json$/.test(name)) continue;
-    const ticket = readJson((0, import_node_path7.join)(dir, name));
+    const ticket = readJson((0, import_node_path8.join)(dir, name));
     if (!isTicket(ticket)) continue;
-    if (alive(ticket)) tickets.push(ticket);
-    else (0, import_node_fs7.rmSync)((0, import_node_path7.join)(dir, name), { force: true });
+    if (alive(ticket)) {
+      if (ticket.state === "waiting") ticket.position = positions.get(identityOf(ticket.pid, ticket.order));
+      tickets.push(ticket);
+    } else (0, import_node_fs8.rmSync)((0, import_node_path8.join)(dir, name), { force: true });
   }
-  return tickets.sort((a, b) => a.order - b.order || a.pid - b.pid);
+  return orderedTickets(tickets);
 }
 async function locked(dir, action) {
-  const lock = (0, import_node_path7.join)(dir, "lock");
+  const lock = (0, import_node_path8.join)(dir, "lock");
   for (const deadline = Date.now() + LOCK_WAIT_MS; ; ) {
     try {
-      (0, import_node_fs7.mkdirSync)(lock);
+      (0, import_node_fs8.mkdirSync)(lock);
       break;
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
       try {
-        if (Date.now() - (0, import_node_fs7.statSync)(lock).mtimeMs > LOCK_STALE_MS) {
+        if (Date.now() - (0, import_node_fs8.statSync)(lock).mtimeMs > LOCK_STALE_MS) {
           const old = `${lock}.${process.pid}`;
-          (0, import_node_fs7.renameSync)(lock, old);
-          (0, import_node_fs7.rmSync)(old, { recursive: true, force: true });
+          (0, import_node_fs8.renameSync)(lock, old);
+          (0, import_node_fs8.rmSync)(old, { recursive: true, force: true });
           continue;
         }
       } catch {
@@ -665,7 +846,7 @@ async function locked(dir, action) {
   try {
     return action();
   } finally {
-    (0, import_node_fs7.rmSync)(lock, { recursive: true, force: true });
+    (0, import_node_fs8.rmSync)(lock, { recursive: true, force: true });
   }
 }
 var Place = class {
@@ -673,19 +854,22 @@ var Place = class {
   ticket;
   constructor(ticket, dir = queueDir()) {
     this.dir = dir;
-    this.ticket = { ...ticket, pid: process.pid, birth: birthOf(process.pid), order: Date.now(), state: "waiting", currentMb: 0 };
-    (0, import_node_fs7.mkdirSync)(dir, { recursive: true, mode: 448 });
+    this.ticket = { ...ticket, pid: process.pid, birth: birthOf(process.pid), processStartedAt: ticket.processStartedAt ?? processCreationTime(process.pid), order: Date.now(), state: "waiting", currentMb: 0 };
+    (0, import_node_fs8.mkdirSync)(dir, { recursive: true, mode: 448 });
     this.save();
   }
   save() {
     writeJson(fileOf(this.dir, this.ticket.pid), this.ticket);
   }
   /** Starts the command when it may, and says why not otherwise. */
-  tryStart() {
+  tryStart(gpu, cpuPercent) {
     return locked(this.dir, () => {
-      const others = readTickets(this.dir).filter((ticket) => ticket.pid !== this.ticket.pid);
-      const decision = decide(this.ticket, others, readMemory(), (0, import_node_os2.cpus)().length);
-      const stuck = !decision.go && decision.reason === "memory" && !others.some((ticket) => ticket.state === "running");
+      const tickets = readTickets(this.dir);
+      const persisted = tickets.find((ticket) => ticket.pid === this.ticket.pid && ticket.order === this.ticket.order);
+      if (persisted) this.ticket.position = persisted.position;
+      const others = tickets.filter((ticket) => ticket.pid !== this.ticket.pid);
+      const decision = decide(this.ticket, others, readMemory(), (0, import_node_os4.cpus)().length, gpu, cpuPercent);
+      const stuck = !decision.go && (decision.reason === "gpu-memory" || decision.reason === "gpu-busy" || decision.reason === "memory" && !others.some((ticket) => ticket.state === "running"));
       if (decision.go) Object.assign(this.ticket, { state: "running", runningSince: Date.now(), stuck: false, reservedMb: reservationMb(this.ticket.needMb, 0) });
       if (decision.go || stuck !== Boolean(this.ticket.stuck)) {
         this.ticket.stuck = stuck;
@@ -700,7 +884,7 @@ var Place = class {
     this.save();
   }
   leave() {
-    (0, import_node_fs7.rmSync)(fileOf(this.dir, this.ticket.pid), { force: true });
+    (0, import_node_fs8.rmSync)(fileOf(this.dir, this.ticket.pid), { force: true });
   }
 };
 
@@ -752,7 +936,7 @@ var MIN_WAIT_MS = 6e4;
 var limit = (name, fallback) => Number(process.env[name]) || fallback;
 function busy(needs) {
   const tickets = readTickets();
-  return needs.some((needMb) => !decide({ order: Date.now(), needMb, alone: needMb === null }, tickets, readMemory(), (0, import_node_os3.cpus)().length).go);
+  return needs.some((needMb) => !decide({ order: Date.now(), needMb, alone: needMb === null }, tickets, readMemory(), (0, import_node_os5.cpus)().length).go);
 }
 function answer(agent, event, isBusy = busy) {
   if (!isRecord(event) || event.tool_name !== "Bash" || !isRecord(event.tool_input)) return null;
@@ -787,15 +971,15 @@ async function hook(agent) {
 }
 
 // src/cli/install.ts
-var import_node_fs8 = require("node:fs");
-var import_node_os4 = require("node:os");
-var import_node_path8 = require("node:path");
+var import_node_fs9 = require("node:fs");
+var import_node_os6 = require("node:os");
+var import_node_path9 = require("node:path");
 var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var AGENTS = ["claude", "codex"];
 var MARK = "longrun-hook";
 var lineFor = (agent) => `: ${MARK}; L="$HOME/.local/bin/longrun"; [ ! -x "$L" ] || "$L" hook ${agent}`;
 function configOf(agent) {
-  return agent === "claude" ? (0, import_node_path8.join)(process.env.CLAUDE_CONFIG_DIR || (0, import_node_path8.join)((0, import_node_os4.homedir)(), ".claude"), "settings.json") : (0, import_node_path8.join)(process.env.CODEX_HOME || (0, import_node_path8.join)((0, import_node_os4.homedir)(), ".codex"), "hooks.json");
+  return agent === "claude" ? (0, import_node_path9.join)(process.env.CLAUDE_CONFIG_DIR || (0, import_node_path9.join)((0, import_node_os6.homedir)(), ".claude"), "settings.json") : (0, import_node_path9.join)(process.env.CODEX_HOME || (0, import_node_path9.join)((0, import_node_os6.homedir)(), ".codex"), "hooks.json");
 }
 var isOurs = (hook2) => isRecord2(hook2) && typeof hook2.command === "string" && hook2.command.includes(MARK);
 function withHook(config, agent) {
@@ -814,36 +998,36 @@ function withHook(config, agent) {
   return Object.keys(all).length || isRecord2(config.hooks) ? { ...config, hooks: all } : plain;
 }
 function load(path) {
-  if (!(0, import_node_fs8.existsSync)(path)) return {};
-  const config = JSON.parse((0, import_node_fs8.readFileSync)(path, "utf8"));
+  if (!(0, import_node_fs9.existsSync)(path)) return {};
+  const config = JSON.parse((0, import_node_fs9.readFileSync)(path, "utf8"));
   if (!isRecord2(config)) throw new Error(`${path} is not a JSON object`);
   return config;
 }
 function change(agent, add) {
   const link2 = configOf(agent);
-  if (!(0, import_node_fs8.existsSync)((0, import_node_path8.dirname)(link2))) return `${agent}: not installed here`;
-  const path = (0, import_node_fs8.existsSync)(link2) ? (0, import_node_fs8.realpathSync)(link2) : link2;
+  if (!(0, import_node_fs9.existsSync)((0, import_node_path9.dirname)(link2))) return `${agent}: not installed here`;
+  const path = (0, import_node_fs9.existsSync)(link2) ? (0, import_node_fs9.realpathSync)(link2) : link2;
   const config = load(path);
   const next = withHook(config, add ? agent : void 0);
   if (JSON.stringify(next) === JSON.stringify(config)) return `${agent}: nothing to change`;
-  if ((0, import_node_fs8.existsSync)(path)) (0, import_node_fs8.copyFileSync)(path, `${path}.before-longrun`);
-  (0, import_node_fs8.writeFileSync)(`${path}.longrun.tmp`, `${JSON.stringify(next, null, 2)}
+  if ((0, import_node_fs9.existsSync)(path)) (0, import_node_fs9.copyFileSync)(path, `${path}.before-longrun`);
+  (0, import_node_fs9.writeFileSync)(`${path}.longrun.tmp`, `${JSON.stringify(next, null, 2)}
 `);
-  (0, import_node_fs8.renameSync)(`${path}.longrun.tmp`, path);
+  (0, import_node_fs9.renameSync)(`${path}.longrun.tmp`, path);
   return `${agent}: ${add ? "added to" : "removed from"} ${path}`;
 }
 function link(name, target) {
-  const path = (0, import_node_path8.join)((0, import_node_os4.homedir)(), ".local", "bin", name);
+  const path = (0, import_node_path9.join)((0, import_node_os6.homedir)(), ".local", "bin", name);
   let there;
   try {
-    there = (0, import_node_fs8.lstatSync)(path);
+    there = (0, import_node_fs9.lstatSync)(path);
   } catch {
   }
   if (there && !there.isSymbolicLink()) throw new Error(`${path} is not a link; move it first`);
-  if (there && (0, import_node_fs8.readlinkSync)(path) === target) return `${path}: already linked`;
-  (0, import_node_fs8.mkdirSync)((0, import_node_path8.dirname)(path), { recursive: true });
-  if (there) (0, import_node_fs8.unlinkSync)(path);
-  (0, import_node_fs8.symlinkSync)(target, path);
+  if (there && (0, import_node_fs9.readlinkSync)(path) === target) return `${path}: already linked`;
+  (0, import_node_fs9.mkdirSync)((0, import_node_path9.dirname)(path), { recursive: true });
+  if (there) (0, import_node_fs9.unlinkSync)(path);
+  (0, import_node_fs9.symlinkSync)(target, path);
   return `${path} -> ${target}`;
 }
 function hooks(action, only, bin) {
@@ -853,9 +1037,9 @@ function hooks(action, only, bin) {
     return 2;
   }
   if (action === "install") {
-    for (const name of ["longrun", "jobrun"]) console.log(link(name, (0, import_node_path8.join)(bin, name)));
+    for (const name of ["longrun", "jobrun"]) console.log(link(name, (0, import_node_path9.join)(bin, name)));
     for (const agent of agents) console.log(change(agent, true));
-    if (!(process.env.PATH ?? "").split(import_node_path8.delimiter).includes((0, import_node_path8.join)((0, import_node_os4.homedir)(), ".local", "bin"))) console.log("Add ~/.local/bin to PATH: the hook calls `jobrun`.");
+    if (!(process.env.PATH ?? "").split(import_node_path9.delimiter).includes((0, import_node_path9.join)((0, import_node_os6.homedir)(), ".local", "bin"))) console.log("Add ~/.local/bin to PATH: the hook calls `jobrun`.");
     if (agents.includes("codex")) console.log("Codex: open /hooks once and trust the new hook; it is skipped until then.");
     return 0;
   }
@@ -876,13 +1060,13 @@ function hooks(action, only, bin) {
 }
 
 // src/cli/run.ts
-var import_node_child_process2 = require("node:child_process");
-var import_node_fs9 = require("node:fs");
-var import_node_os5 = require("node:os");
-var import_node_path10 = require("node:path");
+var import_node_child_process6 = require("node:child_process");
+var import_node_fs11 = require("node:fs");
+var import_node_os8 = require("node:os");
+var import_node_path12 = require("node:path");
 
 // src/cli/session.ts
-var import_node_path9 = require("node:path");
+var import_node_path10 = require("node:path");
 function currentShell(procs = readProcs(), from = process.ppid) {
   for (let shell = procs.get(from); shell; ) {
     const parent = procs.get(shell.ppid);
@@ -903,7 +1087,60 @@ function currentSession(cwd = process.cwd()) {
     return { ...sessionOf(up, "/proc"), ...sessionId ? { sessionId } : {}, ...orcaSessionId ? { orcaSessionId } : {} };
   }
   if (!orcaSessionId) return void 0;
-  return { id: `orca:${orcaSessionId}`, label: provider ? `${provider} · ${(0, import_node_path9.basename)(cwd)}` : (0, import_node_path9.basename)(cwd), agent: "other", orcaSessionId, ...provider ? { provider } : {} };
+  return { id: `orca:${orcaSessionId}`, label: provider ? `${provider} · ${(0, import_node_path10.basename)(cwd)}` : (0, import_node_path10.basename)(cwd), agent: "other", orcaSessionId, ...provider ? { provider } : {} };
+}
+
+// src/machine.ts
+var import_node_os7 = require("node:os");
+var previous;
+var utilization;
+function sampleCpu() {
+  const at = Date.now();
+  if (previous && at - previous.at < 250) return utilization;
+  let total = 0;
+  let idle = 0;
+  for (const { times } of (0, import_node_os7.cpus)()) {
+    total += times.user + times.nice + times.sys + times.idle + times.irq;
+    idle += times.idle;
+  }
+  if (previous) {
+    const elapsed = total - previous.total;
+    utilization = elapsed > 0 ? Math.max(0, Math.min(100, 100 * (1 - (idle - previous.idle) / elapsed))) : void 0;
+  }
+  previous = { total, idle, at };
+  return utilization;
+}
+
+// src/cli/windows-command.ts
+var import_node_fs10 = require("node:fs");
+var import_node_path11 = require("node:path");
+var scripts = {
+  npm: ["npm/bin/npm-cli.js"],
+  npx: ["npm/bin/npx-cli.js"],
+  pnpm: ["pnpm/bin/pnpm.cjs", "corepack/dist/pnpm.js"],
+  yarn: ["yarn/bin/yarn.js", "corepack/dist/yarn.js"],
+  corepack: ["corepack/dist/corepack.js"]
+};
+function windowsCommand(program, args) {
+  if (process.platform !== "win32") return [program, ...args];
+  const leaf = (0, import_node_path11.basename)(program);
+  const name = leaf.replace(/\.cmd$/i, "").toLowerCase();
+  const entries = Object.hasOwn(scripts, name) && scripts[name];
+  if (!entries || leaf !== program && !(0, import_node_path11.isAbsolute)(program)) return [program, ...args];
+  const directories = (0, import_node_path11.isAbsolute)(program) ? [(0, import_node_path11.dirname)(program)] : (process.env.PATH ?? "").split(import_node_path11.delimiter).filter(Boolean);
+  for (const directory of directories) {
+    if (!leaf.toLowerCase().endsWith(".cmd") && (0, import_node_fs10.existsSync)((0, import_node_path11.join)(directory, `${name}.exe`))) return [(0, import_node_path11.join)(directory, `${name}.exe`), ...args];
+    if (!(0, import_node_fs10.existsSync)((0, import_node_path11.join)(directory, `${name}.cmd`))) continue;
+    for (const entry of entries) {
+      const cli = (0, import_node_path11.join)(directory, "node_modules", entry);
+      if ((0, import_node_fs10.existsSync)(cli)) {
+        const node = (0, import_node_path11.join)(directory, "node.exe");
+        return [(0, import_node_fs10.existsSync)(node) ? node : process.execPath, cli, ...args];
+      }
+    }
+    break;
+  }
+  return [program, ...args];
 }
 
 // src/cli/run.ts
@@ -927,6 +1164,8 @@ function whyWaiting(decision, own, others) {
   const list = running.map((ticket) => describeTicket(ticket)).join(", ");
   if (decision.reason === "memory") return `needs ${gb2(decision.needMb)} of memory and ${gb2(decision.usableMb ?? 0)} can be used${list ? `; running: ${list}` : ", held by apps outside the queue"}`;
   if (decision.reason === "alone" && own.alone) return `${own.needMb === null ? "first run, measured alone" : "runs alone"}; running: ${list}`;
+  if (decision.reason === "gpu-busy") return "the GPU is busy or its status is unavailable";
+  if (decision.reason === "gpu-memory") return `waiting for ${gb2(own.vramMb ?? 0)} of free VRAM`;
   if (decision.reason === "pressure") return `the machine is short of memory now; running: ${list}`;
   const ahead = others.filter((ticket) => ticket.state === "waiting" && ticket.order < own.order).length;
   return [ahead ? `${ahead} ahead` : "", list ? `running: ${list}` : ""].filter(Boolean).join("; ");
@@ -938,29 +1177,56 @@ function stamp(at) {
 function openLog(options, title) {
   try {
     const dir = options.dir ?? jobsDir();
-    (0, import_node_fs9.mkdirSync)(dir, { recursive: true });
+    (0, import_node_fs11.mkdirSync)(dir, { recursive: true });
     const name = options.name ?? title.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
-    const path = (0, import_node_path10.join)(dir, `${name}-${stamp(/* @__PURE__ */ new Date())}`);
-    return (0, import_node_fs9.existsSync)(`${path}.log`) ? `${path}-${process.pid}.log` : `${path}.log`;
+    const path = (0, import_node_path12.join)(dir, `${name}-${stamp(/* @__PURE__ */ new Date())}`);
+    return (0, import_node_fs11.existsSync)(`${path}.log`) ? `${path}-${process.pid}.log` : `${path}.log`;
   } catch {
     return void 0;
   }
 }
 function sameOutput() {
   try {
-    const [out, err] = [(0, import_node_fs9.fstatSync)(1), (0, import_node_fs9.fstatSync)(2)];
+    const [out, err] = [(0, import_node_fs11.fstatSync)(1), (0, import_node_fs11.fstatSync)(2)];
     return out.dev === err.dev && out.ino === err.ino;
   } catch {
     return true;
   }
 }
-var codeOf = (code, signal) => code ?? 128 + (signal ? import_node_os5.constants.signals[signal] : 1);
+var codeOf = (code, signal) => code ?? 128 + (signal ? import_node_os8.constants.signals[signal] : 1);
 async function run(options) {
+  sampleCpu();
+  const processStartedAt = processCreationTime(process.pid) ?? Date.now() - Math.round(process.uptime() * 1e3);
   const [program = "", ...args] = options.command;
   const title = options.command.join(" ");
   const cwd = process.cwd();
   const nested = Boolean(process.env.LONGRUN_HELD || process.env.JOBRUN_LOG);
   const held = Boolean(process.env.LONGRUN_HELD) || process.env.LONGRUN_QUEUE === "0";
+  const [scriptRunner = "", script = ""] = options.command;
+  const gpuOptIn = options.gpu !== void 0;
+  const gpuRequested = gpuOptIn && options.gpu !== "cpu";
+  const runnerName = import_node_path12.win32.basename(scriptRunner);
+  const pythonScript = /^(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?$/i.test(runnerName) && /\.pyw?$/i.test(script) && !script.startsWith("-");
+  if (gpuOptIn && !pythonScript) {
+    say("--gpu requires an explicit Python script command; no command was run");
+    return 2;
+  }
+  if (options.gpu === "required" && held) {
+    say("GPU required but queueing is disabled inside this command; no command was run");
+    return 2;
+  }
+  const installedGpuPython = gpuRequested ? helperPython() : void 0;
+  const usesLocalGpuEnv = installedGpuPython && (runnerName === scriptRunner || (0, import_node_path12.resolve)(scriptRunner).toLowerCase() === installedGpuPython.toLowerCase());
+  const localGpuPython = usesLocalGpuEnv ? installedGpuPython : void 0;
+  const gpuRunner = localGpuPython ?? scriptRunner;
+  const gpuPrefix = !localGpuPython && /^py(?:\.exe)?$/i.test(runnerName) ? ["-3"] : [];
+  const gpuStatus = gpuRequested && !held ? readGpuStatus() : void 0;
+  const cuda = Boolean(gpuStatus && cudaUsable(gpuRunner, gpuPrefix));
+  if (options.gpu === "required" && !cuda) {
+    say("GPU required but a usable PyTorch CUDA runtime was not found; install a CUDA-enabled PyTorch environment or use --gpu auto/--gpu cpu");
+    return 2;
+  }
+  const useGpu = Boolean(cuda && gpuRequested && pythonScript && !held);
   let stopped;
   let child;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
@@ -969,18 +1235,19 @@ async function run(options) {
       stopped = signal;
     });
   }
-  const plan = planFor(title, cwd);
-  const queued = !held && (options.alone || (options.queue ?? (!nested && plan.queue)));
+  const profileTitle = useGpu ? `${title} [gpu]` : title;
+  const plan = planFor(profileTitle, cwd);
+  const queued = !held && (options.alone || options.gpu !== void 0 || (options.queue ?? (!nested && plan.queue)));
   const session = nested && !queued ? void 0 : currentSession(cwd);
   let place;
   let waited = { ms: 0 };
   const capped = queued && capAsked() && capWorks();
   if (queued) {
     try {
-      place = new Place({ command: title, cwd, needMb: plan.needMb, alone: options.alone || plan.needMb === null && !capped, who: session?.label, expectedMs: plan.ms });
+      place = new Place({ command: title, cwd, processStartedAt, needMb: plan.needMb, alone: options.alone || plan.needMb === null && !capped, who: session?.label, expectedMs: plan.ms, ...gpuOptIn ? { resource: useGpu ? "gpu" : "cpu", ...gpuRequested ? { vramMb: options.vramMb ?? 1024 } : {} } : {} });
       const arrived = Date.now();
       for (let told = ""; ; ) {
-        const { decision, others } = await place.tryStart();
+        const { decision, others } = await place.tryStart(useGpu ? readGpuStatus() : void 0, sampleCpu());
         if (decision.go) {
           waited = { ms: Date.now() - arrived, ...told ? { why: told } : {} };
           if (told) say(`started after ${duration(Date.now() - arrived)}`);
@@ -998,34 +1265,38 @@ async function run(options) {
         }
         if (!told) say(`queued: ${why}`);
         told = why;
-        await new Promise((resolve2) => setTimeout(resolve2, POLL_MS));
+        await new Promise((resolve3) => setTimeout(resolve3, POLL_MS));
       }
     } catch (error) {
       say(`queue unavailable (${error instanceof Error ? error.message : String(error)}); running now`);
       place?.leave();
       place = void 0;
+      if (options.queue || options.alone || gpuOptIn) return EXIT_BUSY;
     }
   }
   const path = options.log && !nested ? openLog(options, title) : void 0;
   const shell = path ? currentShell() : void 0;
   const call = shell && { shell: { pid: shell.pid, startedAt: shell.startedAt }, asked: commandOf(shell) };
-  const meta = { session: session ?? null, ...call, command: title, cwd, pid: process.pid, startedAt: Date.now() };
+  const meta = { session: session ?? null, ...call, command: title, cwd, pid: process.pid, processStartedAt, startedAt: Date.now() };
   let log;
   if (path) {
     try {
       writeJson(`${path}.meta.json`, meta);
-      log = (0, import_node_fs9.createWriteStream)(path);
+      log = (0, import_node_fs11.createWriteStream)(path);
       log.on("error", () => void 0);
     } catch {
       say("cannot write the log; running without it");
     }
   }
-  const env2 = { ...process.env, ...log && path ? { JOBRUN_LOG: path } : {}, ...place ? { LONGRUN_HELD: "1" } : {} };
+  const selectedGpu = place?.ticket.resource === "gpu";
+  const env2 = { ...process.env, ...log && path ? { JOBRUN_LOG: path } : {}, ...place ? { LONGRUN_HELD: "1" } : {}, ...options.gpu ? { LONGRUN_DEVICE: selectedGpu ? "gpu" : "cpu", LONGRUN_GPU_VRAM_MB: String(options.vramMb ?? 1024) } : {} };
   const memory = capped && place ? readMemory() : void 0;
   const cap = memory && place ? new Cap(ceilingMb(0, reservationMb(plan.needMb, 0), memory)) : void 0;
-  const [run2 = "", ...rest] = cap ? cap.command([program, ...args]) : [program, ...args];
-  const merged = Boolean(log) && sameOutput();
-  child = merged ? (0, import_node_child_process2.spawn)("sh", ["-c", 'exec "$@" 2>&1', "sh", run2, ...rest], { env: env2, stdio: ["inherit", "pipe", "inherit"] }) : (0, import_node_child_process2.spawn)(run2, rest, { env: env2, stdio: log ? ["inherit", "pipe", "pipe"] : "inherit" });
+  const helper = selectedGpu && localGpuPython ? helperPath() : void 0;
+  const native = selectedGpu ? helper ? [gpuRunner, helper, "run", "--vram", String(options.vramMb ?? 1024), "--wait", String(Math.ceil(options.waitMs / 1e3)), ...args] : [gpuRunner, ...gpuPrefix, ...args] : windowsCommand(program, args);
+  const [run2 = "", ...rest] = cap ? cap.command(native) : native;
+  const merged = process.platform !== "win32" && Boolean(log) && sameOutput();
+  child = merged ? (0, import_node_child_process6.spawn)("sh", ["-c", 'exec "$@" 2>&1', "sh", run2, ...rest], { env: env2, stdio: ["inherit", "pipe", "inherit"] }) : (0, import_node_child_process6.spawn)(run2, rest, { env: env2, stdio: log ? ["inherit", "pipe", "pipe"] : "inherit" });
   if (stopped) child.kill(stopped);
   for (const [from, to] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
     if (!from) continue;
@@ -1048,12 +1319,12 @@ async function run(options) {
   };
   if (!nested || place) sampler = setTimeout(sample, SAMPLE_MS / 4);
   const running = child;
-  const code = await new Promise((resolve2) => {
+  const code = await new Promise((resolve3) => {
     running.on("error", (error) => {
       say(error.message);
-      resolve2(error.code === "ENOENT" ? 127 : 126);
+      resolve3(error.code === "ENOENT" ? 127 : 126);
     });
-    running.on("close", (exit, signal) => resolve2(stopped ? codeOf(null, stopped) : codeOf(exit, signal)));
+    running.on("close", (exit, signal) => resolve3(stopped ? codeOf(null, stopped) : codeOf(exit, signal)));
   });
   clearTimeout(sampler);
   const hit = cap?.hit(code) ?? false;
@@ -1079,13 +1350,13 @@ async function run(options) {
   place?.leave();
   if (!nested || place) {
     try {
-      if (peak > 0 || code === 0) remember(title, cwd, { mb: Math.max(peak, hit ? cap?.mb ?? 0 : 1), ms: Date.now() - meta.startedAt, at: Date.now() }, code === 0 || hit);
+      if (peak > 0 || code === 0) remember(profileTitle, cwd, { mb: Math.max(peak, hit ? cap?.mb ?? 0 : 1), ms: Date.now() - meta.startedAt, at: Date.now() }, code === 0 || hit);
     } catch {
     }
   }
   if (log && path) {
     const written = log;
-    await new Promise((resolve2) => written.end(resolve2));
+    await new Promise((resolve3) => written.end(resolve3));
     try {
       writeJson(`${path}.meta.json`, { ...meta, ...peak ? { peakMb: peak } : {}, ...hit ? { ceilingMb: cap?.mb } : {}, exitCode: code, endedAt: Date.now() });
     } catch {
@@ -1095,14 +1366,14 @@ async function run(options) {
 }
 
 // src/cli/status.ts
-var import_node_os7 = require("node:os");
-var import_node_path12 = require("node:path");
+var import_node_os10 = require("node:os");
+var import_node_path14 = require("node:path");
 
 // src/usage.ts
-var import_node_child_process3 = require("node:child_process");
-var import_node_fs10 = require("node:fs");
-var import_node_os6 = require("node:os");
-var import_node_path11 = require("node:path");
+var import_node_child_process7 = require("node:child_process");
+var import_node_fs12 = require("node:fs");
+var import_node_os9 = require("node:os");
+var import_node_path13 = require("node:path");
 var TIMEOUT_MS = 25e3;
 var isRecord3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var percent = (value) => Math.max(0, Math.min(100, Math.round(value)));
@@ -1137,20 +1408,20 @@ function orcaUsage(answer2) {
     return windows.length ? [{ id, name, agent: id === "claude" || id === "codex" ? id : "other", windows, ...readAt }] : [];
   });
 }
-function orcaCommand(platform = process.platform, exists = import_node_fs10.existsSync) {
-  if (platform === "linux") {
-    const shim = (0, import_node_path11.join)(process.env.XDG_CONFIG_HOME || (0, import_node_path11.join)((0, import_node_os6.homedir)(), ".config"), "orca", "linux-orca-cli-shim", "orca");
+function orcaCommand(platform3 = process.platform, exists = import_node_fs12.existsSync) {
+  if (platform3 === "linux") {
+    const shim = (0, import_node_path13.join)(process.env.XDG_CONFIG_HOME || (0, import_node_path13.join)((0, import_node_os9.homedir)(), ".config"), "orca", "linux-orca-cli-shim", "orca");
     return exists(shim) ? shim : "orca-ide";
   }
-  const installed = platform === "win32" && process.env.LOCALAPPDATA ? (0, import_node_path11.join)(process.env.LOCALAPPDATA, "Programs", "orca", "resources", "bin", "orca.exe") : "";
+  const installed = platform3 === "win32" && process.env.LOCALAPPDATA ? (0, import_node_path13.join)(process.env.LOCALAPPDATA, "Programs", "orca", "resources", "bin", "orca.exe") : "";
   return installed && exists(installed) ? installed : "orca";
 }
 function readUsageJson(command, args) {
-  return new Promise((resolve2, reject) => {
-    (0, import_node_child_process3.execFile)(command, args, { timeout: TIMEOUT_MS, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+  return new Promise((resolve3, reject) => {
+    (0, import_node_child_process7.execFile)(command, args, { timeout: TIMEOUT_MS, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
       if (error) return reject(error);
       try {
-        resolve2(JSON.parse(stdout.slice(stdout.indexOf("{"), stdout.lastIndexOf("}") + 1)));
+        resolve3(JSON.parse(stdout.slice(stdout.indexOf("{"), stdout.lastIndexOf("}") + 1)));
       } catch (cause) {
         reject(cause);
       }
@@ -1165,7 +1436,7 @@ var FULL = 95;
 var LOW_MB = 2048;
 var LIMIT = { "5h": "5h", week: "week", month: "month" };
 async function limits() {
-  const cache = (0, import_node_path12.join)(queueDir(), "usage");
+  const cache = (0, import_node_path14.join)(queueDir(), "usage");
   const last = readJson(cache);
   if (last?.at && Date.now() - last.at < USAGE_FRESH_MS) return orcaUsage(last.answer);
   try {
@@ -1205,7 +1476,7 @@ async function readStatus() {
   const memory = readMemory();
   const status = {
     memory: memory ? { ...memory, usableMb: Math.max(0, memory.availableMb - memory.floorMb - growthMb(running)) } : null,
-    cpu: { cores: (0, import_node_os7.cpus)().length, load: Math.round(((0, import_node_os7.loadavg)()[0] ?? 0) * 10) / 10 },
+    cpu: { cores: (0, import_node_os10.cpus)().length, load: Math.round(((0, import_node_os10.loadavg)()[0] ?? 0) * 10) / 10 },
     queue: { running, waiting: tickets.filter((ticket) => ticket.state === "waiting") },
     limits: await limits()
   };
@@ -1229,6 +1500,7 @@ var USAGE = `usage:
   longrun run [-n name] [-d dir] [--queue | --alone | --no-queue] [--wait seconds] [--no-log] -- command...
       runs a command once there is room for it; exits 75, without running it, when there is none;
       --alone keeps everything else in the queue out while it runs
+      [--gpu auto|required|cpu] [--vram MB] opts a Python script into LONGRUN_DEVICE=gpu|cpu; auto uses GPU when available
   longrun status [--json]
       free memory, the queue, and how much of each agent's plan is left
   longrun cap [on|off]
@@ -1250,7 +1522,15 @@ function parseRun(args) {
     else if (arg === "--alone") options.alone = true;
     else if (arg === "--no-queue") options.queue = false;
     else if (arg === "--no-log") options.log = false;
-    else if (arg === "-n" || arg === "-d" || arg === "--wait") {
+    else if (arg === "--gpu" || arg.startsWith("--gpu=")) {
+      const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : args[++i];
+      if (value !== "auto" && value !== "required" && value !== "cpu") return null;
+      options.gpu = value;
+    } else if (arg === "--vram") {
+      const value = Number(args[++i]);
+      if (!Number.isInteger(value) || value < 1) return null;
+      options.vramMb = value;
+    } else if (arg === "-n" || arg === "-d" || arg === "--wait") {
       const value = args[++i];
       if (value === void 0) return null;
       if (arg === "-n") options.name = value;
@@ -1286,7 +1566,7 @@ async function main([name, ...args]) {
       console.log(`Memory ceiling: ${capAsked() ? works ? "on" : "asked for, but not possible here" : "off"}`);
     }
   } else if (name === "hook") await hook(args[0]);
-  else if (name === "hooks") process.exitCode = hooks(args[0], args[1], (0, import_node_path13.dirname)((0, import_node_fs11.realpathSync)(process.argv[1] ?? "")));
+  else if (name === "hooks") process.exitCode = hooks(args[0], args[1], (0, import_node_path15.dirname)((0, import_node_fs13.realpathSync)(process.argv[1] ?? "")));
   else {
     console.log(USAGE);
     process.exitCode = name === void 0 || name === "help" || name === "--help" ? 0 : 2;

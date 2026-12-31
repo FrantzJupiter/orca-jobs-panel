@@ -31,7 +31,8 @@ export function repositoryOf(cwd: string): string {
     const git = join(dir, '.git')
     try {
       if (statSync(git).isDirectory()) return dir
-      return /^gitdir: (.+)\/\.git\/worktrees\//.exec(readFileSync(git, 'utf8'))?.[1] ?? dir
+      const linked = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/]/i.exec(readFileSync(git, 'utf8'))?.[1]
+      return linked ? resolve(linked) : dir
     } catch {
       if (dirname(dir) === dir) return resolve(cwd)
     }

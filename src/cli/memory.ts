@@ -1,6 +1,8 @@
 // What the machine has left and what a command uses, from /proc. Elsewhere there is no reading, and
 // the queue falls back to one heavy command at a time.
+import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
+import { freemem, platform, totalmem } from 'node:os'
 import { join } from 'node:path'
 
 export interface Memory {
@@ -34,7 +36,16 @@ const mb = (value: number) => Math.round((Number.isFinite(value) ? value : 0) / 
 export function readMemory(root = '/proc'): Memory | undefined {
   const info = read(join(root, 'meminfo'))
   const available = kb(info, 'MemAvailable')
-  if (!Number.isFinite(available)) return undefined
+  if (!Number.isFinite(available)) {
+    if (root !== '/proc') return undefined
+    // Windows and macOS have no /proc/meminfo. Keep RAM admission dynamic using the OS counters.
+    const totalMb = Math.round(totalmem() / 1024 / 1024)
+    const availableMb = Math.round(freemem() / 1024 / 1024)
+    if (!totalMb || !availableMb) return undefined
+    const asked = Number(process.env.LONGRUN_FLOOR_MB || NaN)
+    const floorMb = Number.isFinite(asked) ? asked : Math.min(FLOOR_MB, Math.max(MIN_FLOOR_MB, Math.round(totalMb * FLOOR_SHARE)))
+    return { totalMb, availableMb, swapTotalMb: 0, swapFreeMb: 0, floorMb, pressure: 0 }
+  }
   const totalMb = mb(kb(info, 'MemTotal'))
   const swapTotalMb = mb(kb(info, 'SwapTotal'))
   const swapFreeMb = mb(kb(info, 'SwapFree'))
@@ -56,6 +67,20 @@ export function birthOf(pid: number, root = '/proc'): string | undefined {
 
 /** The memory only this process and what it started hold (not shared libraries or file cache), swap included. */
 export function treeMb(pid: number, root = '/proc'): number {
+  if (platform() === 'win32' && root === '/proc') {
+    try {
+      const rows = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '$p=Get-CimInstance Win32_Process; $m=Get-Process; $r=@(foreach($x in $p){$g=$m|Where-Object Id -eq $x.ProcessId; if($g){[pscustomobject]@{pid=$x.ProcessId;ppid=$x.ParentProcessId;mb=[math]::Round($g.WorkingSet64/1MB)}}}); $r|ConvertTo-Json -Compress'], { encoding: 'utf8', timeout: 3000 })) as { pid: number; ppid: number; mb: number }[] | { pid: number; ppid: number; mb: number }
+      const list = Array.isArray(rows) ? rows : [rows]
+      const children = new Map<number, number[]>()
+      for (const row of list) children.set(row.ppid, [...(children.get(row.ppid) ?? []), row.pid])
+      const pending = [pid]; let total = 0
+      for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+        total += list.find((row) => row.pid === next)?.mb ?? 0
+        pending.push(...(children.get(next) ?? []))
+      }
+      return total
+    } catch { return 0 }
+  }
   const children = new Map<number, number[]>()
   let names: string[]
   try {

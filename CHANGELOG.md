@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.16.0 - 2026-12-31
+
+- Discover native Windows agent processes, show their job details, and cancel process trees from Orca.
+- Reorder or cancel queue entries in the sidebar and see the waiting count in the status bar.
+- Use available RAM, CPU load and prior job measurements to pace managed commands across desktop hosts.
+- Schedule CUDA-aware Python jobs by available VRAM, with a CPU fallback for compatible scripts.
+  On Windows, use the existing GPU helper and its shared lock when installed.
+- See CPU, RAM, GPU and VRAM usage in a collapsible resource section.
+- Resolve Windows log folders and open their output in the panel.
+
+The existing plugin permissions are unchanged.
+
 ## 0.15.1 - 2026-12-31
 
 - A background command the agent stopped, or that was left behind when the conversation was resumed, no longer

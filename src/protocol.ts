@@ -7,6 +7,7 @@ declare module 'orca' {
     'jobs.locale': { input: { locale: 'pt' | 'en' }; output: { ok: true } }
     /** Visible page and the count of completed jobs across the entire history. */
     'jobs.list': { output: JobListing }
+    'jobs.machine': { output: MachineUsage }
     /** Filters the retained history before paging. Null requests the conversation chooser. */
     'jobs.history': { input: HistoryQuery; output: HistoryListing }
     /** The last lines of one job: a log, or the step of a run folder worth reading. */
@@ -22,8 +23,10 @@ declare module 'orca' {
     'jobs.restore': { input: { keys: string[] }; output: { hidden: number } }
   }
   interface PluginRequests {
-    /** Stops a running job's process and everything it started (SIGTERM, children first). */
+    /** Stops a running job and its process tree. */
     'jobs.stop': { input: { path: string }; output: { stopped: number } }
+    'jobs.queue.move': { input: { pid: number; order: number; direction: 'up' | 'down' }; output: { moved: boolean } }
+    'jobs.queue.stop': { input: { pid: number; order: number }; output: { stopped: number } }
   }
   interface PluginRequests {
     /** Answers after `ms`: the panel's own timers fire once a second, since its window is hidden. */
@@ -74,6 +77,20 @@ export interface JobListing {
   cleanupError?: string
   /** Everything in the queue, also what is no job here (a command run without a log); empty when nothing is. */
   queue?: Queue
+  machine?: MachineUsage
+}
+
+export interface MachineUsage {
+  cpuPercent?: number
+  ram: { usedMb: number; totalMb: number }
+  gpu?: GpuReading
+}
+
+export interface GpuReading {
+  name: string
+  freeMb: number
+  totalMb: number
+  utilization?: number
 }
 
 export interface QueueEntry {
@@ -86,6 +103,8 @@ export interface QueueEntry {
   cwd?: string
   /** When it started, or when it arrived while it waits. */
   since: number
+  /** Original arrival time, also identifying this instance of the ticket. */
+  order?: number
   /** How long it should still take; 0 when it is over its usual time. */
   leftMs?: number
   /** How long it usually takes. */
@@ -94,16 +113,19 @@ export interface QueueEntry {
   usedMb: number
   reservedMb?: number
   /** Why it waits; none when it is about to start. */
-  reason?: 'ahead' | 'self-alone' | 'alone' | 'cpu' | 'memory' | 'pressure'
+  reason?: 'ahead' | 'self-alone' | 'alone' | 'cpu' | 'memory' | 'pressure' | 'gpu-busy' | 'gpu-memory'
+  resource?: 'cpu' | 'gpu'
+  vramMb?: number
   /** What it must find free. */
   needMb?: number
 }
 
 export interface Queue {
-  /** What runs, then what waits, each in the order it arrived. */
+  /** What runs, followed by the waiting commands in their current order. */
   entries: QueueEntry[]
   /** Memory a new command may take now; none where it cannot be read. */
   usableMb?: number
+  gpu?: GpuReading
 }
 
 export interface Page {
@@ -218,7 +240,7 @@ export interface Job {
   /** The memory ceiling that ended it, in MB. */
   ceilingMb?: number
   /** It waits for its turn: since when, behind which command, and how long that one should still take. */
-  queued?: { since: number; behind?: string; leftMs?: number }
+  queued?: { since: number; behind?: string; leftMs?: number; reason?: QueueEntry['reason'] }
   /** The subagent that ran it, when it was not the conversation itself. */
   helper?: string
   /** Where a `jobrun` command ran; `dir` is the folder of its log. */
@@ -248,6 +270,8 @@ export interface Job {
   /** Where it was read from: a log, or a process found in /proc that writes no log. */
   source?: 'log' | 'process'
   pid?: number
+  /** OS process creation time, when recorded separately from the start of the run. */
+  processStartedAt?: number
   /** The command line, for a process or a `jobrun` job. */
   command?: string
   /** A process's output file, when it was redirected to one: its tail and end line are read from it. */

@@ -3,15 +3,23 @@
 // dies leaves only a file the next one removes.
 import { mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { cpus } from 'node:os'
+import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { birthOf, readMemory, type Memory } from './memory'
 import { queueDir, readJson, writeJson } from './paths'
+import { processCreationTime } from './gpu'
 
 export interface Ticket {
   pid: number
   birth?: string
+  /** OS process creation time, used to distinguish a reused PID on Windows. */
+  processStartedAt?: number
   /** Its place: the time it arrived. */
   order: number
+  /** Mutable position among waiting tickets. `order` remains the original arrival timestamp and identity. */
+  position?: number
+  resource?: 'cpu' | 'gpu'
+  vramMb?: number
   command: string
   cwd: string
   /** Who asked for it: `Claude · core`. */
@@ -30,11 +38,38 @@ export interface Ticket {
   stuck?: boolean
 }
 
-export type Reason = 'ahead' | 'alone' | 'cpu' | 'memory' | 'pressure'
+export type Reason = 'ahead' | 'alone' | 'cpu' | 'memory' | 'pressure' | 'gpu-busy' | 'gpu-memory'
 export type Decision = { go: true } | { go: false; reason: Reason; needMb: number; usableMb?: number }
 
 /** What a command nobody measured must find free, and what is first set aside for it. */
 export const UNKNOWN_MB = 2048
+export interface GpuStatus { name: string; freeMb: number; totalMb: number; utilization?: number }
+const ticketPosition = (ticket: Pick<Ticket, 'order' | 'position'>) => ticket.position ?? ticket.order
+const comparePlace = (a: Pick<Ticket, 'order' | 'position'> & Partial<Pick<Ticket, 'pid'>>, b: Pick<Ticket, 'order' | 'position'> & Partial<Pick<Ticket, 'pid'>>) => ticketPosition(a) - ticketPosition(b) || a.order - b.order || (a.pid ?? Number.MAX_SAFE_INTEGER) - (b.pid ?? Number.MAX_SAFE_INTEGER)
+export function orderedTickets(tickets: Ticket[]): Ticket[] { return [...tickets].sort((a, b) => a.state === b.state ? comparePlace(a, b) : a.state === 'running' ? -1 : 1) }
+export function movedWaitingOrder(tickets: Ticket[], pid: number, order: number, direction: 'up' | 'down'): Ticket[] | undefined {
+  const waiting = orderedTickets(tickets).filter((ticket) => ticket.state === 'waiting')
+  const at = waiting.findIndex((ticket) => ticket.pid === pid && ticket.order === order)
+  if (at < 0) return undefined
+  const next = at + (direction === 'up' ? -1 : 1)
+  if (next < 0 || next >= waiting.length) return undefined
+  ;[waiting[at], waiting[next]] = [waiting[next]!, waiting[at]!]
+  waiting.forEach((ticket, position) => { ticket.position = position })
+  return waiting
+}
+
+/** Reads a single NVIDIA device without shell interpolation; unavailable runtimes are simply absent. */
+export function readGpuStatus(): GpuStatus | undefined {
+  try {
+    let row: string
+    try { row = execFileSync('nvidia-smi', ['--query-gpu=name,memory.free,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 }).trim().split(/\r?\n/)[0] ?? '' }
+    catch { row = execFileSync('nvidia-smi', ['--query-gpu=name,memory.free,memory.total', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 }).trim().split(/\r?\n/)[0] ?? '' }
+    const [name, free, total, use] = row.split(',').map((part) => part.trim())
+    const freeMb = Number(free), totalMb = Number(total)
+    const utilization = Number(use)
+    return name && Number.isFinite(freeMb) && Number.isFinite(totalMb) ? { name, freeMb, totalMb, ...(Number.isFinite(utilization) && utilization >= 0 && utilization <= 100 ? { utilization } : {}) } : undefined
+  } catch { return undefined }
+}
 const CORES_PER_JOB = 4
 const PRESSURE_LIMIT = 10
 const LOCK_STALE_MS = 10_000
@@ -53,13 +88,17 @@ export function growthMb(running: Ticket[]): number {
 }
 
 /** Whether `own` may start now, beside the tickets of the others. */
-export function decide(own: Pick<Ticket, 'order' | 'needMb' | 'alone'>, others: Ticket[], memory: Memory | undefined, cores: number): Decision {
+export function decide(own: Pick<Ticket, 'order' | 'needMb' | 'alone'> & Partial<Pick<Ticket, 'position' | 'pid' | 'resource' | 'vramMb'>>, others: Ticket[], memory: Memory | undefined, cores: number, gpu?: GpuStatus, cpuPercent?: number): Decision {
   const running = others.filter((ticket) => ticket.state === 'running')
   const needMb = own.needMb ?? UNKNOWN_MB
   const usableMb = memory && Math.max(0, memory.availableMb - memory.floorMb - growthMb(running))
   const wait = (reason: Reason): Decision => ({ go: false, reason, needMb, ...(usableMb === undefined ? {} : { usableMb }) })
-  if (others.some((ticket) => ticket.state === 'waiting' && ticket.order < own.order && !ticket.stuck)) return wait('ahead')
+  if (others.some((ticket) => ticket.state === 'waiting' && comparePlace(ticket, own) < 0 && !ticket.stuck)) return wait('ahead')
+  if (own.resource === 'gpu' && !gpu) return wait('gpu-busy')
+  if (own.resource === 'gpu' && gpu && (own.vramMb ?? 0) > gpu.freeMb) return wait('gpu-memory')
+  if (own.resource === 'gpu' && running.some((ticket) => ticket.resource === 'gpu')) return wait('gpu-busy')
   if (running.length > 0 && (own.alone || !memory || running.some((ticket) => ticket.alone))) return wait('alone')
+  if (cpuPercent !== undefined && cpuPercent >= 90) return wait('cpu')
   if (running.length >= Math.max(1, Math.floor(cores / CORES_PER_JOB))) return wait('cpu')
   if (usableMb !== undefined && needMb > usableMb) return wait('memory')
   if (running.length > 0 && memory && memory.pressure > PRESSURE_LIMIT) return wait('pressure')
@@ -83,6 +122,8 @@ function isTicket(value: unknown): value is Ticket {
 }
 
 const fileOf = (dir: string, pid: number) => join(dir, `${pid}.json`)
+const orderingOf = (dir: string) => join(dir, 'waiting-order.json')
+const identityOf = (pid: number, order: number) => `${pid}:${order}`
 
 /** The tickets of processes that still run, in order. */
 export function readTickets(dir = queueDir()): Ticket[] {
@@ -92,15 +133,35 @@ export function readTickets(dir = queueDir()): Ticket[] {
   } catch {
     return []
   }
+  const ordered = readJson(orderingOf(dir))
+  const positions = new Map<string, number>()
+  if (Array.isArray(ordered)) ordered.forEach((identity, position) => {
+    if (typeof identity === 'string') positions.set(identity, position)
+  })
   const tickets: Ticket[] = []
   for (const name of names) {
     if (!/^\d+\.json$/.test(name)) continue
     const ticket = readJson(join(dir, name))
     if (!isTicket(ticket)) continue
-    if (alive(ticket)) tickets.push(ticket)
+    if (alive(ticket)) {
+      if (ticket.state === 'waiting') ticket.position = positions.get(identityOf(ticket.pid, ticket.order))
+      tickets.push(ticket)
+    }
     else rmSync(join(dir, name), { force: true })
   }
-  return tickets.sort((a, b) => a.order - b.order || a.pid - b.pid)
+  return orderedTickets(tickets)
+}
+
+/** Moves one waiting ticket under the queue lock. `order` is its immutable arrival identity. */
+export async function moveWaitingTicket(pid: number, order: number, direction: 'up' | 'down', dir = queueDir()): Promise<boolean> {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  return locked(dir, () => {
+    const tickets = readTickets(dir)
+    const waiting = movedWaitingOrder(tickets, pid, order, direction)
+    if (!waiting) return false
+    writeJson(orderingOf(dir), waiting.map((ticket) => identityOf(ticket.pid, ticket.order)))
+    return true
+  })
 }
 
 /** One process decides at a time, or two would take the same free memory. */
@@ -140,7 +201,7 @@ export class Place {
 
   constructor(ticket: Omit<Ticket, 'pid' | 'birth' | 'order' | 'state' | 'currentMb'>, dir = queueDir()) {
     this.dir = dir
-    this.ticket = { ...ticket, pid: process.pid, birth: birthOf(process.pid), order: Date.now(), state: 'waiting', currentMb: 0 }
+    this.ticket = { ...ticket, pid: process.pid, birth: birthOf(process.pid), processStartedAt: ticket.processStartedAt ?? processCreationTime(process.pid), order: Date.now(), state: 'waiting', currentMb: 0 }
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     this.save()
   }
@@ -150,11 +211,14 @@ export class Place {
   }
 
   /** Starts the command when it may, and says why not otherwise. */
-  tryStart(): Promise<{ decision: Decision; others: Ticket[] }> {
+  tryStart(gpu?: GpuStatus, cpuPercent?: number): Promise<{ decision: Decision; others: Ticket[] }> {
     return locked(this.dir, () => {
-      const others = readTickets(this.dir).filter((ticket) => ticket.pid !== this.ticket.pid)
-      const decision = decide(this.ticket, others, readMemory(), cpus().length)
-      const stuck = !decision.go && decision.reason === 'memory' && !others.some((ticket) => ticket.state === 'running')
+      const tickets = readTickets(this.dir)
+      const persisted = tickets.find((ticket) => ticket.pid === this.ticket.pid && ticket.order === this.ticket.order)
+      if (persisted) this.ticket.position = persisted.position
+      const others = tickets.filter((ticket) => ticket.pid !== this.ticket.pid)
+      const decision = decide(this.ticket, others, readMemory(), cpus().length, gpu, cpuPercent)
+      const stuck = !decision.go && (decision.reason === 'gpu-memory' || decision.reason === 'gpu-busy' || (decision.reason === 'memory' && !others.some((ticket) => ticket.state === 'running')))
       if (decision.go) Object.assign(this.ticket, { state: 'running', runningSince: Date.now(), stuck: false, reservedMb: reservationMb(this.ticket.needMb, 0) })
       if (decision.go || stuck !== Boolean(this.ticket.stuck)) {
         this.ticket.stuck = stuck

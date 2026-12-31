@@ -36,7 +36,7 @@ test('one source that fails does not hide the other', async () => {
 })
 
 test('never runs plain `orca` on Linux, where it is the screen reader', () => {
-  assert.ok(orcaCommand('linux', () => true).endsWith('linux-orca-cli-shim/orca'))
+  assert.match(orcaCommand('linux', () => true), /linux-orca-cli-shim[/\\]orca$/)
   assert.equal(orcaCommand('linux', () => false), 'orca-ide')
 })
 
