@@ -1,4 +1,4 @@
-const { plugin, locale } = window.orca
+const { plugin, locale, settings } = window.orca
 const pt = /^pt(?:-|$)/i.test(locale)
 const t = (portuguese, english) => pt ? portuguese : english
 const list = document.querySelector('#queue')
@@ -12,6 +12,27 @@ let dragged
 let busy = false
 let reading = 0
 let focusAfter
+let renderedQueue
+let animationsEnabled = false
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+
+function stopRowMotion() {
+  for (const animation of list.getAnimations({ subtree: true })) {
+    if (animation.id === 'queue-row') animation.cancel()
+  }
+}
+
+function updateMotion() {
+  const enabled = animationsEnabled && !reducedMotion.matches
+  document.documentElement.classList.toggle('motion', enabled)
+  if (!enabled) stopRowMotion()
+}
+
+async function readMotionSetting() {
+  try { animationsEnabled = (await settings.get('animations')) !== false }
+  catch { animationsEnabled = false }
+  updateMotion()
+}
 
 function element(tag, className, text) {
   const node = document.createElement(tag)
@@ -58,6 +79,12 @@ async function mutate(name, data, resultKey) {
 }
 
 function render(queue) {
+  const view = JSON.stringify([queue.paused ?? false, queue.entries.map((entry) => [
+    identity(entry), entry.title, entry.command, entry.state, entry.resource, entry.who
+  ])])
+  if (view === renderedQueue) return false
+  const motion = animationsEnabled && !reducedMotion.matches
+  const previous = motion ? new Map(Array.from(list.children, (row) => [row.dataset.ticket, row.getBoundingClientRect().top])) : undefined
   const waiting = queue.entries.filter((entry) => entry.state === 'waiting')
   hint.textContent = waiting.length
     ? t('Arraste pelo puxador ou use Subir e Descer.', 'Drag by the handle or use Move up and Move down.')
@@ -68,6 +95,8 @@ function render(queue) {
 
   list.replaceChildren(...queue.entries.map((entry) => {
     const row = element('li')
+    const ticket = identity(entry)
+    row.dataset.ticket = `${ticket.pid}:${ticket.order}`
     const body = element('article')
     const item = element('div', 'item')
     const title = element('strong', 'title', entry.title)
@@ -81,6 +110,7 @@ function render(queue) {
       grip.draggable = true
       grip.addEventListener('dragstart', (event) => {
         if (busy || !event.dataTransfer) { event.preventDefault(); return }
+        stopRowMotion()
         dragged = identity(entry)
         event.dataTransfer.effectAllowed = 'move'
         event.dataTransfer.setData('text/plain', String(entry.pid))
@@ -122,6 +152,23 @@ function render(queue) {
     row.append(actions)
     return row
   }))
+  renderedQueue = view
+  if (previous) {
+    // Read everybody's final position before starting any transforms.
+    const rows = Array.from(list.children, (row) => ({
+      row,
+      from: previous.get(row.dataset.ticket),
+      to: row.getBoundingClientRect().top
+    }))
+    for (const { row, from, to } of rows) {
+      if (from !== undefined && Math.abs(from - to) < 1) continue
+      const frames = from === undefined
+        ? [{ opacity: 0, transform: 'translateY(5px)' }, { opacity: 1, transform: 'none' }]
+        : [{ transform: `translateY(${from - to}px)` }, { transform: 'none' }]
+      row.animate(frames, { duration: from === undefined ? 140 : 190, easing: 'cubic-bezier(0.2, 0.75, 0.25, 1)' }).id = 'queue-row'
+    }
+  }
+  return true
 }
 
 async function refresh() {
@@ -131,8 +178,7 @@ async function refresh() {
   try {
     const queue = await plugin.request('jobs.queue.list')
     if (attempt !== reading || dragged || busy) return
-    render(queue)
-    if (focus) document.getElementById(focus)?.focus()
+    if (render(queue) && focus) document.getElementById(focus)?.focus({ preventScroll: true })
     focusAfter = undefined
   } catch {
     if (attempt === reading) message.textContent = t('Não foi possível ler a fila.', 'Could not read the queue.')
@@ -140,4 +186,7 @@ async function refresh() {
 }
 
 plugin.on('jobs.changed', () => void refresh())
+settings.onDidChange(() => void readMotionSetting())
+reducedMotion.addEventListener('change', updateMotion)
+void readMotionSetting()
 void refresh()

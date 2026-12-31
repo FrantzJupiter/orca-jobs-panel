@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.1 - 2026-12-31
+
+- Animate queue moves, new rows and drag targets with short transitions.
+- Keep queue rows stable during unchanged refreshes and respect the animation setting and reduced motion.
+
 ## 0.17.0 - 2026-12-31
 
 - Drag waiting jobs into position in the Fila sidebar tab.
