@@ -7,6 +7,7 @@ declare module 'orca' {
     'jobs.locale': { input: { locale: 'pt' | 'en' }; output: { ok: true } }
     /** Visible page and the count of completed jobs across the entire history. */
     'jobs.list': { output: JobListing }
+    'jobs.refresh': { output: JobListing }
     'jobs.machine': { output: MachineUsage }
     /** Filters the retained history before paging. Null requests the conversation chooser. */
     'jobs.history': { input: HistoryQuery; output: HistoryListing }
@@ -27,6 +28,7 @@ declare module 'orca' {
     'jobs.stop': { input: { path: string }; output: { stopped: number } }
     'jobs.queue.move': { input: { pid: number; order: number; direction: 'up' | 'down' }; output: { moved: boolean } }
     'jobs.queue.stop': { input: { pid: number; order: number }; output: { stopped: number } }
+    'jobs.queue.pause': { input: { paused: boolean }; output: { paused: boolean } }
   }
   interface PluginRequests {
     /** Answers after `ms`: the panel's own timers fire once a second, since its window is hidden. */
@@ -113,7 +115,7 @@ export interface QueueEntry {
   usedMb: number
   reservedMb?: number
   /** Why it waits; none when it is about to start. */
-  reason?: 'ahead' | 'self-alone' | 'alone' | 'cpu' | 'memory' | 'pressure' | 'gpu-busy' | 'gpu-memory'
+  reason?: 'ahead' | 'self-alone' | 'alone' | 'cpu' | 'memory' | 'pressure' | 'gpu-busy' | 'gpu-memory' | 'paused'
   resource?: 'cpu' | 'gpu'
   vramMb?: number
   /** What it must find free. */
@@ -123,6 +125,7 @@ export interface QueueEntry {
 export interface Queue {
   /** What runs, followed by the waiting commands in their current order. */
   entries: QueueEntry[]
+  paused?: boolean
   /** Memory a new command may take now; none where it cannot be read. */
   usableMb?: number
   gpu?: GpuReading

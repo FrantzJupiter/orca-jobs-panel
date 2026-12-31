@@ -13,7 +13,7 @@ const USAGE = `usage:
       --alone keeps everything else in the queue out while it runs
       [--gpu auto|required|cpu] [--vram MB] opts a Python script into LONGRUN_DEVICE=gpu|cpu; auto uses GPU when available
   longrun status [--json]
-      free memory, the queue, and how much of each agent's plan is left
+      free memory, CPU, GPU/VRAM and the queue state
   longrun cap [on|off]
       a memory ceiling on each queued command, so one that grows too much ends alone (Linux with systemd)
   longrun report

@@ -88,6 +88,7 @@ let machineTimer: ReturnType<typeof setInterval> | undefined
 type Refreshing = 'idle' | 'busy' | 'done' | 'failed'
 const jobsRefresh = atom<Refreshing>('idle')
 const usageRefresh = atom<Refreshing>('idle')
+const queuePauseBusy = atom(false)
 
 
 /** A running job that wrote nothing for this long is flagged: it may be stuck. */
@@ -374,7 +375,7 @@ function queueSearch(value: string): void {
   })
 }
 
-async function refresh(): Promise<void> {
+async function refresh(force = false): Promise<void> {
   searching++
   const serial = ++reading
   const request = historyRequest()
@@ -392,6 +393,7 @@ async function refresh(): Promise<void> {
         }
       }
       if (!current()) return
+      if (force) await plugin.request('jobs.refresh')
       const history = request ? await plugin.request('jobs.history', request) : null
       const answer = history ?? await plugin.request('jobs.list')
       await calm()
@@ -452,7 +454,7 @@ async function pressRefresh(state: typeof jobsRefresh, load: () => Promise<boole
 const refreshJobs = () => pressRefresh(jobsRefresh, async () => {
   // The old problem goes away while it tries again: the same one coming back is then seen as new.
   set(error, null)
-  await refresh()
+  await refresh(true)
   return read(error) === null
 })
 const refreshUsage = () => pressRefresh(usageRefresh, () => loadUsage(true))
@@ -1206,7 +1208,7 @@ function Conversation({ group, now, browsingHistory }: { group: Group; now: numb
       ) : null}
       {isExpanded && additionalCount > 0 && !browsingHistory ? (
         <Box direction="row" justify="end" paddingX="sm" paddingY="xs">
-          <Button size="xs" variant="ghost" icon="delete" tooltip={t('Limpar os terminados desta conversa')} onPress={() => void clear(list)}>{t('Limpar terminados')}</Button>
+          <Button size="xs" variant="ghost" icon="delete" tooltip={t('Limpar o histórico desta conversa')} onPress={() => void clear(list)}>{t('Limpar histórico')}</Button>
         </Box>
       ) : null}
     </Wrapper>
@@ -1243,7 +1245,7 @@ function Body({ filter, list, now, browsingHistory }: { filter: JobFilter; list:
   const over = groups.filter((group) => !isActive(group))
   const sections: { label: Message; tone: Tone; groups: Group[] }[] = [
     { label: 'Em andamento', tone: 'accent', groups: active },
-    { label: 'Terminadas', tone: 'success', groups: over }
+    { label: 'Histórico', tone: 'success', groups: over }
   ]
   return (
     <Stack gap="md">
@@ -1450,7 +1452,8 @@ const WHY: Record<Exclude<NonNullable<QueueEntry['reason']>, 'memory'>, Message>
   cpu: 'Processador ocupado',
   pressure: 'Pouca memória no momento',
   'gpu-busy': 'GPU ocupada',
-  'gpu-memory': 'Memória de GPU insuficiente'
+  'gpu-memory': 'Memória de GPU insuficiente',
+  paused: 'Fila pausada'
 }
 
 function whyQueued({ reason, needMb = 0 }: QueueEntry, usableMb = 0): string {
@@ -1540,7 +1543,18 @@ function QueueSection({ queue }: { queue: Queue }) {
   const waiting = queue.entries.filter(({ state }) => state === 'waiting')
   const waits = queue.entries.length - active
   const isOpen = read(queueOpen) ?? waits > 0
-  const summary = [active ? `${active} ${t('rodando')}` : '', waits ? `${waits} ${t('na fila')}` : ''].filter(Boolean).join(' · ')
+  const summary = queue.paused ? t('Fila pausada') : [active ? `${active} ${t('rodando')}` : '', waits ? `${waits} ${t('na fila')}` : ''].filter(Boolean).join(' · ')
+  const togglePause = async () => {
+    if (read(queuePauseBusy)) return
+    set(queuePauseBusy, true)
+    try {
+      await plugin.request('jobs.queue.pause', { paused: !queue.paused })
+      set(notice, null)
+      await refresh(true)
+    } catch (cause) {
+      set(notice, t('Não consegui alterar a fila ({detail}).', { detail: cause instanceof Error ? cause.message : String(cause) }))
+    } finally { set(queuePauseBusy, false) }
+  }
   return (
     <Wrapper>
       <Pressable label={t(isOpen ? 'Fechar a fila' : 'Ver a fila')} onPress={() => onFrame(() => set(queueOpen, !isOpen))}>
@@ -1561,6 +1575,11 @@ function QueueSection({ queue }: { queue: Queue }) {
           </Row>
         </Box>
       </Pressable>
+      <Box align="end" paddingX="xs" paddingY="xs">
+        <Button size="xs" variant="ghost" disabled={read(queuePauseBusy)} onPress={() => void togglePause()}>
+          {t(queue.paused ? 'Retomar fila' : 'Pausar fila')}
+        </Button>
+      </Box>
       {!isOpen ? null : queue.entries.length ? queue.entries.map((entry, index) => (
         <Box gap="none">
           <Separator />
@@ -1618,6 +1637,7 @@ export default function Panel() {
     if (historyRequest()) void refresh()
   }
   return (
+    <Box width="100%" minWidth={0}>
     <Stack gap="md">
       <Usage />
       <Box gap="sm">
@@ -1626,7 +1646,7 @@ export default function Panel() {
           <Row gap="none">
             <RefreshButton state={read(jobsRefresh)} label={t('Atualizar')} onPress={() => void refreshJobs()}
               tooltip={at ? t('Atualizar (lido às {time})', { time: clockLocal(at) }) : t('Atualizar')} />
-            <IconButton icon="delete" label={t('Limpar terminados')} tooltip={t('Limpar todos os terminados')} size="xs" disabled={totalFinished === 0} onPress={() => void clear()} />
+            <IconButton icon="delete" label={t('Limpar histórico')} tooltip={t('Limpar todo o histórico')} size="xs" disabled={totalFinished === 0} onPress={() => void clear()} />
           </Row>
         </Row>
         <Grid columns={2} gap="xs">
@@ -1682,5 +1702,6 @@ export default function Panel() {
         )}
       </Sliding>
     </Stack>
+    </Box>
   )
 }

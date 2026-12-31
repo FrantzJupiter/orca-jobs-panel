@@ -6,13 +6,14 @@ import type { UsageLine, UsageWindow } from '../protocol'
 import { orcaCommand, orcaUsage, readUsageJson } from '../usage'
 import { readMemory, type Memory } from './memory'
 import { queueDir, readJson, writeJson } from './paths'
-import { growthMb, readTickets, type Ticket } from './queue'
+import { growthMb, readGpuStatus, readQueuePaused, readTickets, type GpuStatus, type Ticket } from './queue'
 import { describeTicket } from './run'
 
 export interface Status {
   memory: (Memory & { usableMb: number }) | null
   cpu: { cores: number; load: number }
-  queue: { running: Ticket[]; waiting: Ticket[] }
+  queue: { running: Ticket[]; waiting: Ticket[]; paused?: boolean }
+  gpu?: GpuStatus
   limits: UsageLine[]
   advice: string[]
 }
@@ -72,7 +73,8 @@ export async function readStatus(): Promise<Status> {
   const status = {
     memory: memory ? { ...memory, usableMb: Math.max(0, memory.availableMb - memory.floorMb - growthMb(running)) } : null,
     cpu: { cores: cpus().length, load: Math.round((loadavg()[0] ?? 0) * 10) / 10 },
-    queue: { running, waiting: tickets.filter((ticket) => ticket.state === 'waiting') },
+    queue: { running, waiting: tickets.filter((ticket) => ticket.state === 'waiting'), paused: readQueuePaused() },
+    gpu: readGpuStatus(),
     limits: await limits()
   }
   return { ...status, advice: adviceFor(status) }
@@ -80,11 +82,12 @@ export async function readStatus(): Promise<Status> {
 
 const gb = (mb: number) => `${(mb / 1024).toFixed(1)} GB`
 
-export function statusText({ memory, cpu, queue, limits: lines, advice }: Status, now = Date.now()): string {
+export function statusText({ memory, cpu, queue, gpu, limits: lines, advice }: Status, now = Date.now()): string {
   const out: string[] = []
   if (memory) out.push(`Memory: ${gb(memory.usableMb)} for new commands (${gb(memory.availableMb)} of ${gb(memory.totalMb)} free, ${gb(memory.floorMb)} kept)${memory.pressure > 10 ? ', under pressure' : ''}`)
   out.push(`CPU: load ${cpu.load} on ${cpu.cores} cores`)
-  out.push(queue.running.length + queue.waiting.length === 0 ? 'Queue: empty' : `Queue: ${queue.running.length} running, ${queue.waiting.length} waiting`)
+  out.push(gpu ? `GPU: ${gpu.name}, VRAM ${gb(gpu.totalMb - gpu.freeMb)} / ${gb(gpu.totalMb)} used${gpu.utilization === undefined ? '' : `, ${gpu.utilization}%`}` : 'GPU: unavailable')
+  out.push(queue.paused ? `Queue: paused, ${queue.running.length} running, ${queue.waiting.length} waiting` : queue.running.length + queue.waiting.length === 0 ? 'Queue: empty' : `Queue: ${queue.running.length} running, ${queue.waiting.length} waiting`)
   for (const ticket of queue.running) out.push(`  running ${describeTicket(ticket, now)}, ${gb(ticket.currentMb)}`)
   for (const ticket of queue.waiting) out.push(`  waiting ${describeTicket(ticket, now)}${ticket.needMb === null ? '' : `, needs ${gb(ticket.needMb)}`}, for ${duration(now - ticket.order)}`)
   for (const { name, windows } of lines) out.push(`${name}: ${windows.map(({ kind, used, resetsAt: at }) => `${LIMIT[kind]} ${100 - used}% left${at ? ` (resets ${resetsAt(at, now)})` : ''}`).join(', ')}`)

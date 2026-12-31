@@ -38,7 +38,7 @@ export interface Ticket {
   stuck?: boolean
 }
 
-export type Reason = 'ahead' | 'alone' | 'cpu' | 'memory' | 'pressure' | 'gpu-busy' | 'gpu-memory'
+export type Reason = 'ahead' | 'alone' | 'cpu' | 'memory' | 'pressure' | 'gpu-busy' | 'gpu-memory' | 'paused'
 export type Decision = { go: true } | { go: false; reason: Reason; needMb: number; usableMb?: number }
 
 /** What a command nobody measured must find free, and what is first set aside for it. */
@@ -92,11 +92,12 @@ export function growthMb(running: Ticket[]): number {
 }
 
 /** Whether `own` may start now, beside the tickets of the others. */
-export function decide(own: Pick<Ticket, 'order' | 'needMb' | 'alone'> & Partial<Pick<Ticket, 'position' | 'pid' | 'resource' | 'vramMb'>>, others: Ticket[], memory: Memory | undefined, cores: number, gpu?: GpuStatus, cpuPercent?: number): Decision {
+export function decide(own: Pick<Ticket, 'order' | 'needMb' | 'alone'> & Partial<Pick<Ticket, 'position' | 'pid' | 'resource' | 'vramMb'>>, others: Ticket[], memory: Memory | undefined, cores: number, gpu?: GpuStatus, cpuPercent?: number, paused = false): Decision {
   const running = others.filter((ticket) => ticket.state === 'running')
   const needMb = own.needMb ?? UNKNOWN_MB
   const usableMb = memory && Math.max(0, memory.availableMb - memory.floorMb - growthMb(running))
   const wait = (reason: Reason): Decision => ({ go: false, reason, needMb, ...(usableMb === undefined ? {} : { usableMb }) })
+  if (paused) return wait('paused')
   if (others.some((ticket) => ticket.state === 'waiting' && comparePlace(ticket, own) < 0 && !ticket.stuck)) return wait('ahead')
   if (own.resource === 'gpu' && !gpu) return wait('gpu-busy')
   if (own.resource === 'gpu' && gpu && (own.vramMb ?? 0) > gpu.freeMb) return wait('gpu-memory')
@@ -126,6 +127,17 @@ function isTicket(value: unknown): value is Ticket {
 }
 
 const fileOf = (dir: string, pid: number) => join(dir, `${pid}.json`)
+const pauseFile = (dir: string) => join(dir, 'paused.json')
+
+export function readQueuePaused(dir = queueDir()): boolean {
+  const value = readJson(pauseFile(dir))
+  return typeof value === 'object' && value !== null && 'paused' in value && value.paused === true
+}
+
+export async function setQueuePaused(paused: boolean, dir = queueDir()): Promise<boolean> {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  return locked(dir, () => { writeJson(pauseFile(dir), { paused }); return paused })
+}
 const orderingOf = (dir: string) => join(dir, 'waiting-order.json')
 const identityOf = (pid: number, order: number) => `${pid}:${order}`
 
@@ -221,7 +233,7 @@ export class Place {
       const persisted = tickets.find((ticket) => ticket.pid === this.ticket.pid && ticket.order === this.ticket.order)
       if (persisted) this.ticket.position = persisted.position
       const others = tickets.filter((ticket) => ticket.pid !== this.ticket.pid)
-      const decision = decide(this.ticket, others, readMemory(), cpus().length, gpu, cpuPercent)
+      const decision = decide(this.ticket, others, readMemory(), cpus().length, gpu, cpuPercent, readQueuePaused(this.dir))
       const stuck = !decision.go && (decision.reason === 'gpu-memory' || decision.reason === 'gpu-busy' || (decision.reason === 'memory' && !others.some((ticket) => ticket.state === 'running')))
       if (decision.go) Object.assign(this.ticket, { state: 'running', runningSince: Date.now(), stuck: false, reservedMb: reservationMb(this.ticket.needMb, 0) })
       if (decision.go || stuck !== Boolean(this.ticket.stuck)) {

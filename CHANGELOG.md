@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.16.2 - 2026-12-31
+
+- Rename completed items to History and make manual refresh trigger a fresh worker scan.
+- Pause or resume the queue, reorder waiting jobs and cancel unwanted work from the panel.
+- Show GPU and VRAM readings in `longrun status`.
+- Tighten the panel's content width so its right edge aligns with the left.
+
 ## 0.16.1 - 2026-12-31
 
 - Find `nvidia-smi` by its Windows system path when the worker PATH does not include it.

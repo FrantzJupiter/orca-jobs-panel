@@ -12,7 +12,7 @@ import { Agents } from './agents'
 import { recordedJobs } from './recorded'
 import { markQueued, queueOf } from './queued'
 import { readMemory } from './cli/memory'
-import { moveWaitingTicket, readGpuStatus, readTickets } from './cli/queue'
+import { moveWaitingTicket, readGpuStatus, readQueuePaused, readTickets, setQueuePaused } from './cli/queue'
 import { JobHistory } from './history'
 import { describeJobs, unsettled } from './origin'
 import { namesForLocale, parseNames } from './names'
@@ -427,7 +427,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const tickets = readTickets()
     const memory = readMemory()
     const machine = readMachine(memory)
-    const queue = queueOf(tickets, visible, procs, memory, cpus().length, now, machine.gpu, machine.cpuPercent)
+    const queue = queueOf(tickets, visible, procs, memory, cpus().length, now, machine.gpu, machine.cpuPercent, readQueuePaused())
     markQueued(visible, tickets, procs, now, queue)
     // A run stopped from the panel whose script wrote no end line: it was cancelled, it did not stall.
     for (const job of visible) {
@@ -527,6 +527,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
   orca.panels.handle('usage.refresh', readUsageNow)
   orca.panels.handle('jobs.list', async () => toPanel((await readLatest()).listing))
+  orca.panels.handle('jobs.refresh', async () => {
+    last = undefined
+    return toPanel((await read()).listing)
+  })
   orca.panels.handle('jobs.machine', () => readMachine())
   orca.panels.handle('jobs.history', async (query) => {
     const snapshot = await readLatest()
@@ -582,6 +586,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       filesChanged()
     }
     return { stopped }
+  })
+  orca.panels.handle('jobs.queue.pause', async ({ paused }) => {
+    const next = await setQueuePaused(paused)
+    filesChanged()
+    return { paused: next }
   })
   orca.panels.handle('jobs.tail', async ({ path, lines }) => {
     if (path.startsWith('proc:')) {

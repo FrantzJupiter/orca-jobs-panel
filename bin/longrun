@@ -766,11 +766,12 @@ function reservationMb(needMb, currentMb) {
 function growthMb(running) {
   return running.reduce((sum, ticket) => sum + Math.max(0, (ticket.reservedMb ?? ticket.needMb ?? 0) - ticket.currentMb), 0);
 }
-function decide(own, others, memory, cores, gpu, cpuPercent) {
+function decide(own, others, memory, cores, gpu, cpuPercent, paused = false) {
   const running = others.filter((ticket) => ticket.state === "running");
   const needMb = own.needMb ?? UNKNOWN_MB;
   const usableMb = memory && Math.max(0, memory.availableMb - memory.floorMb - growthMb(running));
   const wait = (reason) => ({ go: false, reason, needMb, ...usableMb === void 0 ? {} : { usableMb } });
+  if (paused) return wait("paused");
   if (others.some((ticket) => ticket.state === "waiting" && comparePlace(ticket, own) < 0 && !ticket.stuck)) return wait("ahead");
   if (own.resource === "gpu" && !gpu) return wait("gpu-busy");
   if (own.resource === "gpu" && gpu && (own.vramMb ?? 0) > gpu.freeMb) return wait("gpu-memory");
@@ -796,6 +797,11 @@ function isTicket(value) {
   return typeof value === "object" && value !== null && "pid" in value && typeof value.pid === "number" && "order" in value && "state" in value;
 }
 var fileOf = (dir, pid) => (0, import_node_path8.join)(dir, `${pid}.json`);
+var pauseFile = (dir) => (0, import_node_path8.join)(dir, "paused.json");
+function readQueuePaused(dir = queueDir()) {
+  const value = readJson(pauseFile(dir));
+  return typeof value === "object" && value !== null && "paused" in value && value.paused === true;
+}
 var orderingOf = (dir) => (0, import_node_path8.join)(dir, "waiting-order.json");
 var identityOf = (pid, order) => `${pid}:${order}`;
 function readTickets(dir = queueDir()) {
@@ -869,7 +875,7 @@ var Place = class {
       const persisted = tickets.find((ticket) => ticket.pid === this.ticket.pid && ticket.order === this.ticket.order);
       if (persisted) this.ticket.position = persisted.position;
       const others = tickets.filter((ticket) => ticket.pid !== this.ticket.pid);
-      const decision = decide(this.ticket, others, readMemory(), (0, import_node_os4.cpus)().length, gpu, cpuPercent);
+      const decision = decide(this.ticket, others, readMemory(), (0, import_node_os4.cpus)().length, gpu, cpuPercent, readQueuePaused(this.dir));
       const stuck = !decision.go && (decision.reason === "gpu-memory" || decision.reason === "gpu-busy" || decision.reason === "memory" && !others.some((ticket) => ticket.state === "running"));
       if (decision.go) Object.assign(this.ticket, { state: "running", runningSince: Date.now(), stuck: false, reservedMb: reservationMb(this.ticket.needMb, 0) });
       if (decision.go || stuck !== Boolean(this.ticket.stuck)) {
@@ -1167,6 +1173,7 @@ function whyWaiting(decision, own, others) {
   if (decision.reason === "alone" && own.alone) return `${own.needMb === null ? "first run, measured alone" : "runs alone"}; running: ${list}`;
   if (decision.reason === "gpu-busy") return "the GPU is busy or its status is unavailable";
   if (decision.reason === "gpu-memory") return `waiting for ${gb2(own.vramMb ?? 0)} of free VRAM`;
+  if (decision.reason === "paused") return "the queue is paused";
   if (decision.reason === "pressure") return `the machine is short of memory now; running: ${list}`;
   const ahead = others.filter((ticket) => ticket.state === "waiting" && ticket.order < own.order).length;
   return [ahead ? `${ahead} ahead` : "", list ? `running: ${list}` : ""].filter(Boolean).join("; ");
@@ -1478,17 +1485,19 @@ async function readStatus() {
   const status = {
     memory: memory ? { ...memory, usableMb: Math.max(0, memory.availableMb - memory.floorMb - growthMb(running)) } : null,
     cpu: { cores: (0, import_node_os10.cpus)().length, load: Math.round(((0, import_node_os10.loadavg)()[0] ?? 0) * 10) / 10 },
-    queue: { running, waiting: tickets.filter((ticket) => ticket.state === "waiting") },
+    queue: { running, waiting: tickets.filter((ticket) => ticket.state === "waiting"), paused: readQueuePaused() },
+    gpu: readGpuStatus(),
     limits: await limits()
   };
   return { ...status, advice: adviceFor(status) };
 }
 var gb3 = (mb2) => `${(mb2 / 1024).toFixed(1)} GB`;
-function statusText({ memory, cpu, queue, limits: lines, advice }, now = Date.now()) {
+function statusText({ memory, cpu, queue, gpu, limits: lines, advice }, now = Date.now()) {
   const out = [];
   if (memory) out.push(`Memory: ${gb3(memory.usableMb)} for new commands (${gb3(memory.availableMb)} of ${gb3(memory.totalMb)} free, ${gb3(memory.floorMb)} kept)${memory.pressure > 10 ? ", under pressure" : ""}`);
   out.push(`CPU: load ${cpu.load} on ${cpu.cores} cores`);
-  out.push(queue.running.length + queue.waiting.length === 0 ? "Queue: empty" : `Queue: ${queue.running.length} running, ${queue.waiting.length} waiting`);
+  out.push(gpu ? `GPU: ${gpu.name}, VRAM ${gb3(gpu.totalMb - gpu.freeMb)} / ${gb3(gpu.totalMb)} used${gpu.utilization === void 0 ? "" : `, ${gpu.utilization}%`}` : "GPU: unavailable");
+  out.push(queue.paused ? `Queue: paused, ${queue.running.length} running, ${queue.waiting.length} waiting` : queue.running.length + queue.waiting.length === 0 ? "Queue: empty" : `Queue: ${queue.running.length} running, ${queue.waiting.length} waiting`);
   for (const ticket of queue.running) out.push(`  running ${describeTicket(ticket, now)}, ${gb3(ticket.currentMb)}`);
   for (const ticket of queue.waiting) out.push(`  waiting ${describeTicket(ticket, now)}${ticket.needMb === null ? "" : `, needs ${gb3(ticket.needMb)}`}, for ${duration(now - ticket.order)}`);
   for (const { name, windows } of lines) out.push(`${name}: ${windows.map(({ kind, used, resetsAt: at }) => `${LIMIT[kind]} ${100 - used}% left${at ? ` (resets ${resetsAt(at, now)})` : ""}`).join(", ")}`);
@@ -1503,7 +1512,7 @@ var USAGE = `usage:
       --alone keeps everything else in the queue out while it runs
       [--gpu auto|required|cpu] [--vram MB] opts a Python script into LONGRUN_DEVICE=gpu|cpu; auto uses GPU when available
   longrun status [--json]
-      free memory, the queue, and how much of each agent's plan is left
+      free memory, CPU, GPU/VRAM and the queue state
   longrun cap [on|off]
       a memory ceiling on each queued command, so one that grows too much ends alone (Linux with systemd)
   longrun report

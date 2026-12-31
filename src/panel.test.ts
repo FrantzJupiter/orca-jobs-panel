@@ -139,7 +139,8 @@ test('a job that starts grows in, unless animations are off', async () => {
     let jobs: Job[] = [first]
     const ui = await mount(panel, { locale: 'en-US', host: mockHost({ settings: { animations }, requests: {
       'jobs.locale': { ok: true },
-      'jobs.list': () => ({ jobs, dirs: ['/logs'], readAt: now, finishedCount: 0 })
+      'jobs.list': () => ({ jobs, dirs: ['/logs'], readAt: now, finishedCount: 0 }),
+      'jobs.refresh': () => ({ jobs, dirs: ['/logs'], readAt: now, finishedCount: 0 })
     } }) })
     try {
       jobs = [{ ...finished('Running checks', beta), status: 'running' }, first]
@@ -306,6 +307,7 @@ test('a refresh button turns while it reads and then says how it went', async ()
   const ui = await mount(panel, { locale: 'en-US', host: mockHost({ requests: {
     'jobs.locale': { ok: true },
     'jobs.list': () => fails ? Promise.reject(new Error('worker gone')) : later({ jobs: [], dirs: ['/logs'], readAt: now, finishedCount: 0 }, slow),
+    'jobs.refresh': () => fails ? Promise.reject(new Error('worker gone')) : later({ jobs: [], dirs: ['/logs'], readAt: now, finishedCount: 0 }, slow),
     'jobs.pause': ({ ms }) => later({ ok: true } as const, ms),
     'usage.get': { lines: [line] },
     'usage.refresh': () => ({ lines: [line], failed: usageFails })
@@ -365,15 +367,20 @@ test('a task is one card under its state, and the queue opens with a press', asy
   const ui = await mount(panel, { locale: 'pt-BR', host: mockHost({ settings: { animations: false }, requests: {
     'jobs.locale': { ok: true },
     'jobs.list': () => ({ jobs: [running, finished('Specs', beta)], dirs: ['/logs'], readAt: now, finishedCount: 1, queue }),
+    'jobs.refresh': () => ({ jobs: [running, finished('Specs', beta)], dirs: ['/logs'], readAt: now, finishedCount: 1, queue }),
     'jobs.queue.move': (request) => { moves.push(request); return { moved: true } },
-    'jobs.queue.stop': (request) => { stops.push(request); return { stopped: 1 } }
+    'jobs.queue.stop': (request) => { stops.push(request); return { stopped: 1 } },
+    'jobs.queue.pause': ({ paused }) => { queue = { ...queue, paused }; return { paused } }
   } }) })
   try {
     assert.ok(ui.find({ text: 'Em andamento' }))
-    assert.ok(ui.find({ text: 'Terminadas' }))
+    assert.ok(ui.find({ text: 'Histórico' }))
     // Closed while nothing waits, and there all the same.
     assert.ok(ui.find({ text: '1 rodando' }))
     assert.equal(ui.find({ label: 'Fechar a fila' }), null)
+    await ui.press({ text: 'Pausar fila' })
+    assert.ok(ui.find({ text: 'Fila pausada' }))
+    await ui.press({ text: 'Retomar fila' })
     queue = { usableMb: 3072, entries: [entry, { ...waits, pid: 3, title: 'Bundling assets' }, waits] }
     await ui.press({ label: 'Atualizar' })
     await ui.press({ label: 'Mover Checking types para cima' })

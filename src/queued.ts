@@ -3,7 +3,7 @@ import { commandWords } from './names'
 import { runsUnder, type Proc } from './procs'
 import type { Job, Queue } from './protocol'
 import type { Memory } from './cli/memory'
-import { decide, growthMb, orderedTickets, type GpuStatus, type Ticket } from './cli/queue'
+import { decide, growthMb, orderedTickets, readQueuePaused, type GpuStatus, type Ticket } from './cli/queue'
 
 /** The job a ticket belongs to: it is the process in the queue, or runs it. */
 function jobFor({ pid }: Ticket, jobs: Job[], procs: Map<number, Proc>): Job | undefined {
@@ -11,12 +11,13 @@ function jobFor({ pid }: Ticket, jobs: Job[], procs: Map<number, Proc>): Job | u
 }
 
 /** The whole queue for the panel, with each command named as its own card is. */
-export function queueOf(tickets: Ticket[], jobs: Job[], procs: Map<number, Proc>, memory: Memory | undefined, cores: number, now: number, gpu?: GpuStatus, cpuPercent?: number): Queue {
+export function queueOf(tickets: Ticket[], jobs: Job[], procs: Map<number, Proc>, memory: Memory | undefined, cores: number, now: number, gpu?: GpuStatus, cpuPercent?: number, paused = readQueuePaused()): Queue {
   tickets = orderedTickets(tickets)
   const running = tickets.filter((ticket) => ticket.state === 'running')
   const waiting = tickets.filter((ticket) => ticket.state === 'waiting')
   return {
     usableMb: memory && Math.max(0, memory.availableMb - memory.floorMb - growthMb(running)),
+    paused,
     ...(gpu ? { gpu } : {}),
     entries: [...running, ...waiting].map((ticket) => {
       const { pid, who, state, order, runningSince, expectedMs, currentMb, reservedMb, command, cwd } = ticket
@@ -25,7 +26,7 @@ export function queueOf(tickets: Ticket[], jobs: Job[], procs: Map<number, Proc>
         const since = runningSince ?? order
         return { ...entry, since, leftMs: expectedMs ? Math.max(0, expectedMs - (now - since)) : undefined }
       }
-      const decision = decide(ticket, tickets.filter((other) => other !== ticket), memory, cores, gpu, cpuPercent)
+      const decision = decide(ticket, tickets.filter((other) => other !== ticket), memory, cores, gpu, cpuPercent, paused)
       if (decision.go) return { ...entry, since: order }
       const reason = decision.reason === 'alone' && ticket.alone ? 'self-alone' : decision.reason
       return { ...entry, since: order, reason, needMb: decision.needMb }

@@ -57,6 +57,7 @@ export function whyWaiting(decision: Exclude<Decision, { go: true }>, own: Ticke
   if (decision.reason === 'alone' && own.alone) return `${own.needMb === null ? 'first run, measured alone' : 'runs alone'}; running: ${list}`
   if (decision.reason === 'gpu-busy') return 'the GPU is busy or its status is unavailable'
   if (decision.reason === 'gpu-memory') return `waiting for ${gb(own.vramMb ?? 0)} of free VRAM`
+  if (decision.reason === 'paused') return 'the queue is paused'
   if (decision.reason === 'pressure') return `the machine is short of memory now; running: ${list}`
   const ahead = others.filter((ticket) => ticket.state === 'waiting' && ticket.order < own.order).length
   return [ahead ? `${ahead} ahead` : '', list ? `running: ${list}` : ''].filter(Boolean).join('; ')

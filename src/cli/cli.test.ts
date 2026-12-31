@@ -10,7 +10,7 @@ import { bare, cleanCommand, mayBeHeavy, workOf } from '../command'
 import { keyOf, knownOf, repositoryOf, withRun } from './peaks'
 import { ceilingMb } from './cap'
 import { reportText } from './journal'
-import { decide, growthMb, movedWaitingOrder, orderedTickets, Place, moveWaitingTicket, reservationMb, type Ticket } from './queue'
+import { decide, growthMb, movedWaitingOrder, orderedTickets, Place, moveWaitingTicket, readQueuePaused, reservationMb, setQueuePaused, type Ticket } from './queue'
 import { wrapHeavy } from './rewrite'
 import { commandsIn } from '../shell'
 import { adviceFor } from './status'
@@ -37,6 +37,7 @@ test('commands run together while their expected peaks fit', () => {
   assert.equal(reason(own, [ticket({})], memory({ pressure: 25 }), 12), 'pressure')
   assert.equal(reason(own, [], memory(), 12, undefined, 90), 'cpu')
   assert.equal(reason(own, [], memory(), 12, undefined, 89), 'go')
+  assert.equal(reason(own, [], memory(), 12, undefined, undefined, true), 'paused')
 })
 
 test('a command nobody measured runs alone, and so does everything without a memory reading', () => {
@@ -80,6 +81,21 @@ test('persisted reordering changes Place admission without changing ticket ident
     place.leave()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('pause persists and blocks Place admission until resumed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'longrun-paused-'))
+  const place = new Place({ command: 'own', cwd: '/repo', needMb: 1, alone: false }, dir)
+  try {
+    assert.equal(await setQueuePaused(true, dir), true)
+    assert.equal(readQueuePaused(dir), true)
+    const paused = await place.tryStart()
+    assert.equal(paused.decision.go ? 'go' : paused.decision.reason, 'paused')
+    assert.equal(await setQueuePaused(false, dir), false)
+    assert.equal(readQueuePaused(dir), false)
+    const resumed = await place.tryStart()
+    assert.notEqual(resumed.decision.go ? 'go' : resumed.decision.reason, 'paused')
+  } finally { place.leave(); rmSync(dir, { recursive: true, force: true }) }
 })
 
 test('reads free memory and the memory of a process tree', () => {

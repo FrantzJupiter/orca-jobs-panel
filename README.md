@@ -40,14 +40,16 @@ Review the requested access, then open **Jobs** in the right sidebar.
 `jobrun` streams a command into the panel. The queue uses available RAM, CPU load, past measurements
 and a desktop memory reserve to decide when managed work can start. The **Queue** card shows
 what runs, what waits and why. Move waiting entries with the arrow controls or open a job to see
-its command, folder, output and stop control. The **Resources** section can be collapsed independently.
+its command, folder, output and stop control. Pause or resume admissions from the queue card. The
+completed section is called **History**, and its refresh control forces a new worker scan. The
+**Resources** section can be collapsed independently.
 
 Clone this repository to use its Node 18+ CLI. On Linux and macOS:
 
 ```sh
 ln -s "$PWD/bin/jobrun" "$PWD/bin/longrun" ~/.local/bin/
 jobrun -- npm test     # waits for its turn, then runs
-longrun status         # free memory, the queue, and what is left of each plan
+longrun status         # free memory, CPU, GPU/VRAM, and queue state
 ```
 
 On Windows, run from the checkout:
