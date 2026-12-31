@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.3 - 2026-12-31
+
+- Allow five seconds for Windows NVIDIA driver queries so cold GPU discovery can finish in the worker.
+
 ## 0.16.2 - 2026-12-31
 
 - Rename completed items to History and make manual refresh trigger a fresh worker scan.

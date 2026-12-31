@@ -65,8 +65,8 @@ export function readGpuStatus(): GpuStatus | undefined {
     : ['nvidia-smi']
   for (const binary of binaries) try {
     let row: string
-    try { row = execFileSync(binary, ['--query-gpu=name,memory.free,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 }).trim().split(/\r?\n/)[0] ?? '' }
-    catch { row = execFileSync(binary, ['--query-gpu=name,memory.free,memory.total', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 }).trim().split(/\r?\n/)[0] ?? '' }
+    try { row = execFileSync(binary, ['--query-gpu=name,memory.free,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 5000, windowsHide: true }).trim().split(/\r?\n/)[0] ?? '' }
+    catch { row = execFileSync(binary, ['--query-gpu=name,memory.free,memory.total', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 5000, windowsHide: true }).trim().split(/\r?\n/)[0] ?? '' }
     const [name, free, total, use] = row.split(',').map((part) => part.trim())
     const freeMb = Number(free), totalMb = Number(total)
     const utilization = Number(use)
