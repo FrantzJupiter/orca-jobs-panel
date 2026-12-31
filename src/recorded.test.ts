@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { Agents } from './agents'
 import { commandOf, findRunning, type Proc } from './procs'
+import { listJobs, runKey } from './jobs'
+import type { Job } from './protocol'
 import { recordedJobs } from './recorded'
 import * as main from './worker'
 
@@ -57,6 +59,27 @@ test('without /proc, the commands of Claude and Codex are read from what they wr
   assert.ok(closed.every((job) => job.status === 'ended'))
 })
 
+test('a background command the agent stopped is not running', async () => {
+  const root = home(true)
+  const transcript = join(root, '.claude', 'projects', '-work-shop', 's1.jsonl')
+  const stop = (id: string, task: string, ago: number) => JSON.stringify({
+    type: 'assistant', timestamp: iso(ago), message: { content: [{ type: 'tool_use', id, name: 'TaskStop', input: { task_id: task } }] }
+  })
+  const build = async () => (await recordedJobs(new Agents(root), { now, minMs: 20 * SEC, running: true })).find((job) => job.command === 'npm run build')
+  appendFileSync(transcript, [stop('k0', 'b1', 100 * SEC), result('k0', 'No permission', 99 * SEC, true)].join('\n') + '\n')
+  assert.equal((await build())?.status, 'running')
+  appendFileSync(transcript, [stop('k1', 'b1', 60 * SEC), result('k1', '{"message":"Successfully stopped task: b1"}', 59 * SEC)].join('\n') + '\n')
+  const stopped = await build()
+  assert.deepEqual([stopped?.status, stopped?.modifiedAt], ['ended', now - 59 * SEC])
+})
+
+test('a command from before the conversation was resumed is not running', async () => {
+  const root = home(true)
+  writeFileSync(join(root, '.claude', 'sessions', `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: 's1', startedAt: now - 100 * SEC }))
+  const jobs = await recordedJobs(new Agents(root), { now, minMs: 20 * SEC, running: true })
+  assert.deepEqual(jobs.filter((job) => job.status === 'running'), [])
+})
+
 test('the first time the panel opens it already shows what the agents ran today', async () => {
   const before = process.env.HOME
   process.env.HOME = home(false)
@@ -90,4 +113,14 @@ test('commands of any agent Orca runs are found, however it calls its shell', ()
   const found = findRunning([], '/no-proc', procs, { now }).map((job) => [job.command, job.session.agent, job.session.provider])
   assert.deepEqual(found, [['make all', 'other', 'Gemini'], ['mix test', 'other', 'OpenCode'], ['rake spec', 'other', 'Aider']])
   assert.equal(commandOf({ pid: 1, ppid: 0, startedAt: 0, args: ['zsh', '-i', '-l', '-c', 'npm test'] }), 'npm test')
+})
+
+test('the list hides a running job only when there is no process to stop', () => {
+  const running = (path: string, pid?: number): Job => ({
+    kind: 'file', source: 'process', path, pid, name: path, family: path, dir: '', status: 'running',
+    startedAt: now - 60 * SEC, modifiedAt: now, size: 0, lastLine: '', steps: []
+  })
+  const extra = [running('proc:orphan'), running('proc:alive', 42)]
+  const hidden = new Set(extra.map((job) => runKey(job)))
+  assert.deepEqual(listJobs([], { limit: 10, now, extra, hidden }).map((job) => job.path), ['proc:alive'])
 })

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A background command the agent stopped, or that was left behind when the conversation was resumed, no longer
+  stays running forever.
+- A running job the panel has no process of (every agent command on Windows and macOS) can be taken off the list.
+
 ## 0.15.0 - 2026-12-30
 
 - A press anywhere on a task or a job opens or closes it: its bar, its progress and its margins included, not only

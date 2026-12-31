@@ -858,9 +858,13 @@ export function listJobs(dirs: string[], options: ListOptions): Job[] {
   const hidden = options.hidden ?? new Set<string>()
   // Cleared after estimating: a cleared run still counts towards the next run's time.
   const visible = jobs.filter((job) => {
-    if (job.status === 'running') return true
+    // A command known only from what its agent wrote has no process to stop, and may be a leftover: the user
+    // can take it off the list.
+    const orphanable = job.source === 'process' && job.pid === undefined
+    if (job.status === 'running' && !orphanable) return true
     const key = runKey(job)
     if (hidden.has(key)) return false
+    if (job.status === 'running') return true
     const cleared = options.cleared
     return !cleared || Math.floor(job.modifiedAt) > cleared.through || cleared.keep.has(key)
   })

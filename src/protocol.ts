@@ -13,7 +13,8 @@ declare module 'orca' {
     'jobs.tail': { input: { path: string; lines: number }; output: { text: string; file: string } }
   }
   interface PluginRequests {
-    /** Hides finished jobs from the list (their logs stay on disk); a running job is never hidden. */
+    /** Hides finished jobs from the list (their logs stay on disk); of the running ones, only a command with no
+     *  process (read from the agent's transcript) can be hidden. */
     'jobs.dismiss': { input: { keys: string[] }; output: { hidden: number } }
     /** Hides all completed jobs, including those beyond the visible page. */
     'jobs.dismissAll': { output: { hidden: number } }

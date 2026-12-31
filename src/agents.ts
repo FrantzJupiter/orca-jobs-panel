@@ -49,6 +49,8 @@ export interface Ask {
   cwd?: string
   /** The file a command sent to the background writes to. */
   output?: string
+  /** The id of a command sent to the background, which is what stopping it names. */
+  task?: string
   end?: End
 }
 
@@ -58,7 +60,7 @@ export interface Recorded {
   sessionId: string
   helper?: string
   ask: Ask
-  /** Whether the conversation is still open, so a command without an end may still run. */
+  /** Whether the process that ran it still holds the conversation, so a command without an end may still run. */
   open: boolean
 }
 
@@ -70,7 +72,7 @@ interface Line {
   customTitle?: string
   toolUseId?: string
   name?: string
-  input?: { command?: unknown; description?: unknown }
+  input?: { command?: unknown; description?: unknown; task_id?: unknown; shell_id?: unknown }
   message?: { content?: unknown }
 }
 interface Part {
@@ -93,6 +95,9 @@ const BACKGROUND = /running in background with ID|moved to the background|manual
 const OUTPUT = /written to: ([^\n]+?\.output)\b/
 /** The tools Claude runs commands with; PowerShell only on Windows. */
 const COMMAND_TOOLS = new Set(['Bash', 'PowerShell'])
+const TASK = /\bID: ([\w-]+)/
+/** The tools that stop a background command: no notification follows them. */
+const STOP_TOOLS = new Set(['TaskStop', 'KillShell'])
 const NOTICE = /<tool-use-id>([\w-]+)<\/tool-use-id>[\s\S]*?<status>(\w+)<\/status>(?:[\s\S]*?\(?exit code (\d+)\)?)?/
 
 /** One transcript, read as it grows. */
@@ -100,6 +105,8 @@ export class Transcript {
   title: string | undefined
   readonly asks = new Map<string, Ask>()
   private offset = 0
+  /** Calls that stop a background command, by their id: the command each one names. */
+  private readonly stops = new Map<string, string>()
   private rest = Buffer.alloc(0)
   private clock = 0
   private cwd: string | undefined
@@ -117,6 +124,7 @@ export class Transcript {
       this.offset = 0
       this.rest = Buffer.alloc(0)
       this.asks.clear()
+      this.stops.clear()
       this.clock = 0
       this.title = undefined
     }
@@ -162,7 +170,7 @@ export class Transcript {
     }
     // The bulk of a transcript is requests and attachments: most lines are dropped unparsed.
     if (raw.startsWith('{"type":"api-request')) return
-    if (!/"name":"(?:Bash|PowerShell)"|"tool_result"|"ai-title"|"custom-title"|<task-notification>/.test(raw)) return
+    if (!/"name":"(?:Bash|PowerShell|TaskStop|KillShell)"|"tool_result"|"ai-title"|"custom-title"|<task-notification>/.test(raw)) return
     let line: Line
     try {
       line = JSON.parse(raw) as Line
@@ -180,6 +188,7 @@ export class Transcript {
     if (!Array.isArray(line.message?.content)) return
     for (const part of line.message.content as Part[]) {
       if (part?.type === 'tool_use' && COMMAND_TOOLS.has(part.name ?? '') && part.id) this.ask(part.id, part.input)
+      else if (part?.type === 'tool_use' && STOP_TOOLS.has(part.name ?? '') && part.id) this.stop(part.id, part.input)
       else if (part?.type === 'tool_result' && part.tool_use_id) this.result(part)
     }
   }
@@ -190,13 +199,26 @@ export class Transcript {
     this.asks.set(id, { id, command: cleanCommand(input.command), description: description || undefined, at: this.clock, cwd: this.cwd })
   }
 
+  private stop(id: string, input: Line['input']): void {
+    const task = input?.task_id ?? input?.shell_id
+    if (typeof task === 'string') this.stops.set(id, task)
+  }
+
   private result(part: Part): void {
+    const stopped = this.stops.get(part.tool_use_id ?? '')
+    if (stopped !== undefined) {
+      // A refused stop leaves the command running.
+      if (part.is_error) return
+      for (const ask of this.asks.values()) if (ask.task === stopped && !ask.end) ask.end = { at: this.clock, status: 'cancelled', text: '' }
+      return
+    }
     const ask = this.asks.get(part.tool_use_id ?? '')
     if (!ask) return
     const text = textOf(part.content)
     // Sent to the background: it goes on, and a notification will say how it ended.
     if (!part.is_error && BACKGROUND.test(text.slice(0, 300))) {
       ask.output = OUTPUT.exec(text)?.[1]
+      ask.task = TASK.exec(text.slice(0, 300))?.[1]
       return
     }
     const code = /^\s*(?:Error: )?Exit code (\d+)/.exec(text)?.[1]
@@ -370,17 +392,17 @@ export class Agents {
     return this.recent.files
   }
 
-  /** The Claude conversations some process has open, on any system. */
-  private openSessions(): Set<string> {
-    const open = new Set<string>()
+  /** The Claude conversations some process has open, on any system, and since when that process holds each. */
+  private openSessions(): Map<string, number> {
+    const open = new Map<string, number>()
     const root = join(this.home, '.claude', 'sessions')
     for (const name of namesIn(root)) {
       const pid = Number(basename(name, '.json'))
       if (!name.endsWith('.json') || !pid) continue
       try {
         process.kill(pid, 0)
-        const { sessionId } = JSON.parse(readFileSync(join(root, name), 'utf8')) as { sessionId?: string }
-        if (sessionId) open.add(sessionId)
+        const { sessionId, startedAt = 0 } = JSON.parse(readFileSync(join(root, name), 'utf8')) as { sessionId?: string; startedAt?: number }
+        if (sessionId) open.set(sessionId, Math.min(startedAt, open.get(sessionId) ?? startedAt))
       } catch {
         // Closed without removing its file.
       }
@@ -396,7 +418,9 @@ export class Agents {
       const { asks } = this.open(path, agent)
       const inside = basename(dirname(path)) === 'subagents'
       const helper = inside ? helperName(path.replace(/\.jsonl$/, '.meta.json')) : undefined
-      for (const ask of asks.values()) found.push({ agent, sessionId, helper, ask, open: open.has(sessionId) })
+      const since = open.get(sessionId)
+      // What was asked before this process started died with the one before it (a resumed conversation).
+      for (const ask of asks.values()) found.push({ agent, sessionId, helper, ask, open: since !== undefined && ask.at >= since })
       await new Promise((resolve) => setImmediate(resolve))
     }
     return found

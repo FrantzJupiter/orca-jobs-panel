@@ -112,6 +112,7 @@ const EN = {
   'Últimas linhas': 'Recent output',
   'O log continua no disco': 'The log stays on disk',
   'Tirar da lista': 'Remove from list',
+  'Sem processo para parar: só sai do painel': 'No process to stop: this only removes it from the panel',
   'Parar este job e o que ele iniciou?': 'Stop this job and the processes it started?',
   Cancelar: 'Cancel',
   Parar: 'Stop',

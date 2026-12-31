@@ -393,3 +393,30 @@ test('a task is one card under its state, and the queue opens with a press', asy
     await ui.unmount()
   }
 })
+
+test('a running job with no process to stop can be taken off the list', async () => {
+  const job = { ...finished('Orphan tour', alpha), source: 'process', status: 'running' } satisfies Job
+  let jobs: Job[] = [job]
+  let asked: string[] = []
+  const ui = await mount(panel, { locale: 'pt-BR', host: mockHost({ requests: {
+    'jobs.locale': { ok: true },
+    'jobs.list': () => ({ jobs, dirs: ['/logs'], readAt: now, finishedCount: 0 }),
+    'jobs.tail': { text: '', file: 'process' },
+    'jobs.dismiss': ({ keys }) => {
+      asked = keys
+      jobs = []
+      return { hidden: keys.length }
+    }
+  } }) })
+  try {
+    await pressBlock(ui, 'Ver detalhes de Orphan tour')
+    assert.equal(ui.find({ text: 'Parar' }), null)
+    await ui.press({ text: 'Tirar da lista' })
+    assert.deepEqual(asked, [job.key])
+    assert.equal(ui.find({ text: 'Orphan tour' }), null)
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally {
+    await ui.unmount()
+  }
+})

@@ -477,6 +477,19 @@ async function clear(list?: Job[]): Promise<void> {
   }
 }
 
+/** For a running job the panel has no process of: it can only be hidden, nothing is stopped. */
+async function dismissRunning(job: Job): Promise<void> {
+  if (!job.key) return
+  try {
+    await plugin.request('jobs.dismiss', { keys: [job.key] })
+    set(cleared, { count: 1, keys: [job.key] })
+    set(notice, null)
+    await refresh()
+  } catch (cause) {
+    set(notice, t('Não consegui limpar ({detail}).', { detail: cause instanceof Error ? cause.message : String(cause) }))
+  }
+}
+
 async function undo(): Promise<void> {
   const removed = read(cleared)
   if (!removed) return
@@ -691,7 +704,16 @@ function Details({ job, now }: { job: Job; now: number }) {
 
 /** Stop is two presses: the first asks here, so a stray click does not kill a long build. */
 function StopControl({ job }: { job: Job }) {
-  if (job.pid === undefined) return null
+  if (job.pid === undefined) {
+    if (job.source !== 'process') return null
+    return (
+      <Row justify="end">
+        <Button size="xs" variant="ghost" icon="close" tooltip={t('Sem processo para parar: só sai do painel')} onPress={() => void dismissRunning(job)}>
+          {t('Tirar da lista')}
+        </Button>
+      </Row>
+    )
+  }
   if (read(confirming) !== job.path) {
     return (
       <Row justify="end">
