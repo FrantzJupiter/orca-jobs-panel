@@ -73,6 +73,14 @@ test('a background command the agent stopped is not running', async () => {
   assert.deepEqual([stopped?.status, stopped?.modifiedAt], ['ended', now - 59 * SEC])
 })
 
+test('output that only quotes the background notice does not leave a command running', async () => {
+  const root = home(true)
+  appendFileSync(join(root, '.claude', 'projects', '-work-shop', 's1.jsonl'),
+    [said('q1', 'cat agents.ts', 90 * SEC), result('q1', 'const BACKGROUND = /running in background with ID/', 30 * SEC)].join('\n') + '\n')
+  const jobs = await recordedJobs(new Agents(root), { now, minMs: 20 * SEC, running: true })
+  assert.equal(jobs.find((job) => job.command === 'cat agents.ts')?.status, 'ended')
+})
+
 test('a command from before the conversation was resumed is not running', async () => {
   const root = home(true)
   writeFileSync(join(root, '.claude', 'sessions', `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: 's1', startedAt: now - 100 * SEC }))

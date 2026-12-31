@@ -91,7 +91,8 @@ function textOf(content: unknown): string {
   return content.map((part: { text?: unknown }) => (typeof part?.text === 'string' ? part.text : '')).join('\n')
 }
 
-const BACKGROUND = /running in background with ID|moved to the background|manually backgrounded/i
+// The tool's own sentence, at the start: a command that only prints these words did not go to the background.
+const BACKGROUND = /^Command\b[^\n]{0,120}?(?:running in background with ID|moved to the background|manually backgrounded)/i
 const OUTPUT = /written to: ([^\n]+?\.output)\b/
 /** The tools Claude runs commands with; PowerShell only on Windows. */
 const COMMAND_TOOLS = new Set(['Bash', 'PowerShell'])
