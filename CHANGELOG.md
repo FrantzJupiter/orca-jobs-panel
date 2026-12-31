@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.0 - 2026-12-31
+
+- Drag waiting jobs into position in the Fila sidebar tab.
+- Give the Jobs queue labeled reorder buttons and a full-width hover area on waiting rows.
+- Restore the Windows NVIDIA readings when Orca starts the worker without `ProgramFiles`.
+- Place machine usage directly below the remaining limits.
+
 ## 0.16.3 - 2026-12-31
 
 - Allow five seconds for Windows NVIDIA driver queries so cold GPU discovery can finish in the worker.

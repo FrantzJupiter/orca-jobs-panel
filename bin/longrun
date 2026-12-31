@@ -739,13 +739,17 @@ function orderedTickets(tickets) {
   return [...tickets].sort((a, b) => a.state === b.state ? comparePlace(a, b) : a.state === "running" ? -1 : 1);
 }
 function readGpuStatus() {
-  const binaries = process.platform === "win32" ? ["nvidia-smi", (0, import_node_path8.join)(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "nvidia-smi.exe")] : ["nvidia-smi"];
+  const windows = process.platform === "win32";
+  const programFiles = process.env.ProgramFiles || process.env.ProgramW6432 || `${process.env.SystemDrive || "C:"}\\Program Files`;
+  const env2 = windows ? { ...process.env, ProgramFiles: programFiles } : process.env;
+  const binaries = windows ? [(0, import_node_path8.join)(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "nvidia-smi.exe"), (0, import_node_path8.join)(programFiles, "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"), "nvidia-smi"] : ["nvidia-smi"];
   for (const binary of binaries) try {
     let row;
+    const options = { encoding: "utf8", timeout: 5e3, windowsHide: true, env: env2, stdio: ["ignore", "pipe", "pipe"] };
     try {
-      row = (0, import_node_child_process5.execFileSync)(binary, ["--query-gpu=name,memory.free,memory.total,utilization.gpu", "--format=csv,noheader,nounits"], { encoding: "utf8", timeout: 5e3, windowsHide: true }).trim().split(/\r?\n/)[0] ?? "";
+      row = (0, import_node_child_process5.execFileSync)(binary, ["--query-gpu=name,memory.free,memory.total,utilization.gpu", "--format=csv,noheader,nounits"], options).trim().split(/\r?\n/)[0] ?? "";
     } catch {
-      row = (0, import_node_child_process5.execFileSync)(binary, ["--query-gpu=name,memory.free,memory.total", "--format=csv,noheader,nounits"], { encoding: "utf8", timeout: 5e3, windowsHide: true }).trim().split(/\r?\n/)[0] ?? "";
+      row = (0, import_node_child_process5.execFileSync)(binary, ["--query-gpu=name,memory.free,memory.total", "--format=csv,noheader,nounits"], options).trim().split(/\r?\n/)[0] ?? "";
     }
     const [name, free, total, use] = row.split(",").map((part) => part.trim());
     const freeMb = Number(free), totalMb = Number(total);
@@ -1252,7 +1256,7 @@ async function run(options) {
   const capped = queued && capAsked() && capWorks();
   if (queued) {
     try {
-      place = new Place({ command: title, cwd, processStartedAt, needMb: plan.needMb, alone: options.alone || plan.needMb === null && !capped, who: session?.label, expectedMs: plan.ms, ...gpuOptIn ? { resource: useGpu ? "gpu" : "cpu", ...gpuRequested ? { vramMb: options.vramMb ?? 1024 } : {} } : {} });
+      place = new Place({ command: title, name: options.name, cwd, processStartedAt, needMb: plan.needMb, alone: options.alone || plan.needMb === null && !capped, who: session?.label, expectedMs: plan.ms, ...gpuOptIn ? { resource: useGpu ? "gpu" : "cpu", ...gpuRequested ? { vramMb: options.vramMb ?? 1024 } : {} } : {} });
       const arrived = Date.now();
       for (let told = ""; ; ) {
         const { decision, others } = await place.tryStart(useGpu ? readGpuStatus() : void 0, sampleCpu());

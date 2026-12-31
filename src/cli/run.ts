@@ -137,7 +137,7 @@ export async function run(options: RunOptions): Promise<number> {
   const capped = queued && capAsked() && capWorks()
   if (queued) {
     try {
-      place = new Place({ command: title, cwd, processStartedAt, needMb: plan.needMb, alone: options.alone || (plan.needMb === null && !capped), who: session?.label, expectedMs: plan.ms, ...(gpuOptIn ? { resource: useGpu ? 'gpu' as const : 'cpu' as const, ...(gpuRequested ? { vramMb: options.vramMb ?? 1024 } : {}) } : {}) })
+      place = new Place({ command: title, name: options.name, cwd, processStartedAt, needMb: plan.needMb, alone: options.alone || (plan.needMb === null && !capped), who: session?.label, expectedMs: plan.ms, ...(gpuOptIn ? { resource: useGpu ? 'gpu' as const : 'cpu' as const, ...(gpuRequested ? { vramMb: options.vramMb ?? 1024 } : {}) } : {}) })
       const arrived = Date.now()
       for (let told = ''; ; ) {
         const { decision, others } = await place.tryStart(useGpu ? readGpuStatus() : undefined, sampleCpu())

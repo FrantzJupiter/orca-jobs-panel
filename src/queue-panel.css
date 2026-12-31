@@ -1,0 +1,54 @@
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  color: var(--orca-foreground);
+  background: var(--orca-background);
+  font: 13px/1.4 var(--orca-font-family, system-ui, sans-serif);
+}
+main { padding: 12px; min-width: 0 }
+header, article, .actions { display: flex; align-items: center; gap: 8px }
+header { justify-content: space-between; flex-wrap: wrap }
+h1 { margin: 0; font-size: 14px }
+p { margin: 8px 0; color: var(--orca-muted-foreground) }
+#message:empty { display: none }
+ol { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px }
+li {
+  min-width: 0;
+  position: relative;
+  border: 1px solid var(--orca-border);
+  border-radius: 8px;
+  background: var(--orca-card);
+  padding: 8px;
+}
+li:hover, li:focus-within { background: var(--orca-accent) }
+li.dragging { opacity: .5 }
+li[data-drop]::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset-inline: 0;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--orca-primary);
+}
+li[data-drop="before"]::before { top: -5px }
+li[data-drop="after"]::before { bottom: -5px }
+.grip { cursor: grab; padding: 3px 6px; color: var(--orca-muted-foreground); font-size: 16px; user-select: none }
+.grip:active { cursor: grabbing }
+.item { flex: 1; min-width: 0 }
+.title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.meta { display: block; color: var(--orca-muted-foreground); overflow-wrap: anywhere; font-size: 12px }
+.actions { margin-top: 6px; flex-wrap: wrap }
+button {
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  background: var(--orca-background);
+  border: 1px solid var(--orca-border);
+  border-radius: 5px;
+  padding: 3px 7px;
+}
+button:enabled { cursor: pointer }
+button:hover:enabled { background: var(--orca-secondary) }
+button:disabled { opacity: .45 }
+button:focus-visible { outline: 2px solid var(--orca-primary); outline-offset: 2px }

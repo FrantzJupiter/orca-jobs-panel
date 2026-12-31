@@ -21,7 +21,7 @@ export function queueOf(tickets: Ticket[], jobs: Job[], procs: Map<number, Proc>
     ...(gpu ? { gpu } : {}),
     entries: [...running, ...waiting].map((ticket) => {
       const { pid, who, state, order, runningSince, expectedMs, currentMb, reservedMb, command, cwd } = ticket
-      const entry = { pid, who, state, order, command, cwd, expectedMs, reservedMb, title: jobFor(ticket, jobs, procs)?.title ?? commandWords(command, cwd), usedMb: currentMb, ...(ticket.resource ? { resource: ticket.resource, vramMb: ticket.vramMb } : {}) }
+      const entry = { pid, who, state, order, command, cwd, expectedMs, reservedMb, title: ticket.name || jobFor(ticket, jobs, procs)?.title || commandWords(command, cwd), usedMb: currentMb, ...(ticket.resource ? { resource: ticket.resource, vramMb: ticket.vramMb } : {}) }
       if (state === 'running') {
         const since = runningSince ?? order
         return { ...entry, since, leftMs: expectedMs ? Math.max(0, expectedMs - (now - since)) : undefined }

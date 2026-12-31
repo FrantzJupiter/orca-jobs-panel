@@ -27,6 +27,8 @@ declare module 'orca' {
     /** Stops a running job and its process tree. */
     'jobs.stop': { input: { path: string }; output: { stopped: number } }
     'jobs.queue.move': { input: { pid: number; order: number; direction: 'up' | 'down' }; output: { moved: boolean } }
+    'jobs.queue.list': { output: Queue }
+    'jobs.queue.drop': { input: { pid: number; order: number; targetPid: number; targetOrder: number; side: 'before' | 'after' }; output: { moved: boolean } }
     'jobs.queue.stop': { input: { pid: number; order: number }; output: { stopped: number } }
     'jobs.queue.pause': { input: { paused: boolean }; output: { paused: boolean } }
   }

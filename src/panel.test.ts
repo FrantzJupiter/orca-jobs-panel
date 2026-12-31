@@ -383,8 +383,8 @@ test('a task is one card under its state, and the queue opens with a press', asy
     await ui.press({ text: 'Retomar fila' })
     queue = { usableMb: 3072, entries: [entry, { ...waits, pid: 3, title: 'Bundling assets' }, waits] }
     await ui.press({ label: 'Atualizar' })
-    await ui.press({ label: 'Mover Checking types para cima' })
-    assert.deepEqual(moves, [{ pid: 2, order: now, direction: 'up' }])
+    await ui.press({ text: 'Descer' })
+    assert.deepEqual(moves, [{ pid: 3, order: now, direction: 'down' }])
     await ui.press({ label: 'Cancelar Checking types' })
     assert.deepEqual(stops, [{ pid: 2, order: now }])
     assert.ok(ui.find({ text: 'Precisa de 6,0 GB, há 3,0 GB' }))

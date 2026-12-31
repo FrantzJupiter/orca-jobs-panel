@@ -3,7 +3,7 @@
 // dies leaves only a file the next one removes.
 import { mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { cpus } from 'node:os'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process'
 import { join } from 'node:path'
 import { birthOf, readMemory, type Memory } from './memory'
 import { queueDir, readJson, writeJson } from './paths'
@@ -21,6 +21,7 @@ export interface Ticket {
   resource?: 'cpu' | 'gpu'
   vramMb?: number
   command: string
+  name?: string
   cwd: string
   /** Who asked for it: `Claude · core`. */
   who?: string
@@ -60,13 +61,18 @@ export function movedWaitingOrder(tickets: Ticket[], pid: number, order: number,
 
 /** Reads a single NVIDIA device without shell interpolation; unavailable runtimes are simply absent. */
 export function readGpuStatus(): GpuStatus | undefined {
-  const binaries = process.platform === 'win32'
-    ? ['nvidia-smi', join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'nvidia-smi.exe')]
+  const windows = process.platform === 'win32'
+  // Orca's worker has a reduced environment. NVML needs ProgramFiles even when System32 is on PATH.
+  const programFiles = process.env.ProgramFiles || process.env.ProgramW6432 || `${process.env.SystemDrive || 'C:'}\\Program Files`
+  const env = windows ? { ...process.env, ProgramFiles: programFiles } : process.env
+  const binaries = windows
+    ? [join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'nvidia-smi.exe'), join(programFiles, 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe'), 'nvidia-smi']
     : ['nvidia-smi']
   for (const binary of binaries) try {
     let row: string
-    try { row = execFileSync(binary, ['--query-gpu=name,memory.free,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 5000, windowsHide: true }).trim().split(/\r?\n/)[0] ?? '' }
-    catch { row = execFileSync(binary, ['--query-gpu=name,memory.free,memory.total', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 5000, windowsHide: true }).trim().split(/\r?\n/)[0] ?? '' }
+    const options: ExecFileSyncOptionsWithStringEncoding = { encoding: 'utf8', timeout: 5000, windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] }
+    try { row = execFileSync(binary, ['--query-gpu=name,memory.free,memory.total,utilization.gpu', '--format=csv,noheader,nounits'], options).trim().split(/\r?\n/)[0] ?? '' }
+    catch { row = execFileSync(binary, ['--query-gpu=name,memory.free,memory.total', '--format=csv,noheader,nounits'], options).trim().split(/\r?\n/)[0] ?? '' }
     const [name, free, total, use] = row.split(',').map((part) => part.trim())
     const freeMb = Number(free), totalMb = Number(total)
     const utilization = Number(use)
@@ -175,6 +181,22 @@ export async function moveWaitingTicket(pid: number, order: number, direction: '
     const tickets = readTickets(dir)
     const waiting = movedWaitingOrder(tickets, pid, order, direction)
     if (!waiting) return false
+    writeJson(orderingOf(dir), waiting.map((ticket) => identityOf(ticket.pid, ticket.order)))
+    return true
+  })
+}
+
+export async function dropWaitingTicket(pid: number, order: number, targetPid: number, targetOrder: number, side: 'before' | 'after', dir = queueDir()): Promise<boolean> {
+  if (pid === targetPid || (side !== 'before' && side !== 'after')) return false
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  return locked(dir, () => {
+    const waiting = readTickets(dir).filter((ticket) => ticket.state === 'waiting')
+    const from = waiting.findIndex((ticket) => ticket.pid === pid && ticket.order === order)
+    if (from < 0) return false
+    const [moved] = waiting.splice(from, 1)
+    const target = waiting.findIndex((ticket) => ticket.pid === targetPid && ticket.order === targetOrder)
+    if (target < 0 || !moved) return false
+    waiting.splice(target + (side === 'after' ? 1 : 0), 0, moved)
     writeJson(orderingOf(dir), waiting.map((ticket) => identityOf(ticket.pid, ticket.order)))
     return true
   })

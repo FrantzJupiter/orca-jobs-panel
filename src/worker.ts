@@ -12,7 +12,7 @@ import { Agents } from './agents'
 import { recordedJobs } from './recorded'
 import { markQueued, queueOf } from './queued'
 import { readMemory } from './cli/memory'
-import { moveWaitingTicket, readGpuStatus, readQueuePaused, readTickets, setQueuePaused } from './cli/queue'
+import { dropWaitingTicket, moveWaitingTicket, readGpuStatus, readQueuePaused, readTickets, setQueuePaused } from './cli/queue'
 import { JobHistory } from './history'
 import { describeJobs, unsettled } from './origin'
 import { namesForLocale, parseNames } from './names'
@@ -532,6 +532,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return toPanel((await read()).listing)
   })
   orca.panels.handle('jobs.machine', () => readMachine())
+  orca.panels.handle('jobs.queue.list', async () => toPanel((await readLatest()).listing).queue ?? { entries: [] })
   orca.panels.handle('jobs.history', async (query) => {
     const snapshot = await readLatest()
     const result: HistoryListing = { ...snapshot.listing, ...snapshot.index().find(query) }
@@ -570,6 +571,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('jobs.queue.move', async ({ pid, order, direction }) => {
     if (direction !== 'up' && direction !== 'down') return { moved: false }
     const moved = await moveWaitingTicket(pid, order, direction)
+    if (moved) {
+      await inFlight?.catch(() => undefined)
+      filesChanged()
+    }
+    return { moved }
+  })
+  orca.panels.handle('jobs.queue.drop', async ({ pid, order, targetPid, targetOrder, side }) => {
+    const moved = await dropWaitingTicket(pid, order, targetPid, targetOrder, side)
     if (moved) {
       await inFlight?.catch(() => undefined)
       filesChanged()

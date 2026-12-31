@@ -1484,7 +1484,7 @@ function QueueRow({ entry, place, usableMb, firstWaiting, lastWaiting }: { entry
       const result = await plugin.request('jobs.queue.move', { pid: entry.pid, order: entry.order ?? entry.since, direction })
       if (!result.moved) set(notice, t('A posição da fila mudou; atualize e tente de novo.'))
       else set(notice, null)
-      await refresh()
+      await refresh(true)
     } catch (cause) {
       set(notice, t('Não consegui mover ({detail}).', { detail: cause instanceof Error ? cause.message : String(cause) }))
     } finally { setBusy(false) }
@@ -1500,15 +1500,15 @@ function QueueRow({ entry, place, usableMb, firstWaiting, lastWaiting }: { entry
     } finally { setBusy(false) }
   }
   return (
-    <Box gap="none">
-      <Box direction="row" align="start" gap="xs">
+    <Box gap="none" minWidth={0}>
+      <Box direction="row" align="center" gap="none">
         <Box grow minWidth={0}>
         <Pressable label={t(isOpen ? 'Fechar detalhes de {title}' : 'Ver detalhes de {title}', { title: entry.title })} onPress={() => onFrame(() => set(queueEntry, isOpen ? 0 : entry.pid))}>
-        <Box direction="row" align="start" gap="xs">
+        <Box direction="row" align="start" gap="xs" paddingX="sm" paddingY="xs">
           <StatusMark mark={active ? '●' : String(place)} tone={active ? 'accent' : undefined} />
           <Box grow minWidth={0} gap="none">
             <Box direction="row" justify="between" align="start" gap="xs">
-              <Box grow minWidth={0}><Text size="xs" weight="medium">{entry.title}</Text></Box>
+              <Box grow minWidth={0}><Text size="xs" weight="medium" truncate>{entry.title}</Text></Box>
               <Box shrink={false}><Text size="xs" muted>{left || <RelativeTime at={active ? entry.since : entry.order ?? entry.since} />}</Text></Box>
               <Chevron open={isOpen} />
             </Box>
@@ -1519,12 +1519,17 @@ function QueueRow({ entry, place, usableMb, firstWaiting, lastWaiting }: { entry
         </Box>
       </Pressable>
         </Box>
-        <Row gap="none">
-          {!active ? <IconButton icon="collapse" label={t('Mover {title} para cima', { title: entry.title })} tooltip={t('Mover para cima')} size="xs" disabled={busy || firstWaiting} onPress={() => void move('up')} /> : null}
-          {!active ? <IconButton icon="expand" label={t('Mover {title} para baixo', { title: entry.title })} tooltip={t('Mover para baixo')} size="xs" disabled={busy || lastWaiting} onPress={() => void move('down')} /> : null}
+        {active ? <Box shrink={false}>
+          <IconButton icon="stop" label={t('Cancelar {title}', { title: entry.title })} tooltip={t('Cancelar')} size="xs" disabled={busy} onPress={() => void cancel()} />
+        </Box> : null}
+      </Box>
+      {!active ? <Box paddingX="sm" paddingY="xs">
+        <Row gap="xs" wrap>
+          <Button size="xs" variant="outline" tooltip={t('Mover {title} para cima', { title: entry.title })} disabled={busy || firstWaiting} onPress={() => void move('up')}>{t('Subir')}</Button>
+          <Button size="xs" variant="outline" tooltip={t('Mover {title} para baixo', { title: entry.title })} disabled={busy || lastWaiting} onPress={() => void move('down')}>{t('Descer')}</Button>
           <IconButton icon="stop" label={t('Cancelar {title}', { title: entry.title })} tooltip={t('Cancelar')} size="xs" disabled={busy} onPress={() => void cancel()} />
         </Row>
-      </Box>
+      </Box> : null}
       {isOpen ? (
         <Box paddingX="sm" paddingY="sm" gap="md">
           {entry.command ? <Field label={t('Comando')}><CodeView code={entry.command} language="bash" wrap maxHeight="sm" label={t('Comando')} /></Field> : null}
@@ -1575,7 +1580,8 @@ function QueueSection({ queue }: { queue: Queue }) {
           </Row>
         </Box>
       </Pressable>
-      <Box align="end" paddingX="xs" paddingY="xs">
+      <Box direction="row" justify="between" align="center" gap="xs" paddingX="xs" paddingY="xs">
+        <Text size="xs" muted>{isOpen && waits > 1 ? t('Arraste na aba Fila') : ''}</Text>
         <Button size="xs" variant="ghost" disabled={read(queuePauseBusy)} onPress={() => void togglePause()}>
           {t(queue.paused ? 'Retomar fila' : 'Pausar fila')}
         </Button>
@@ -1640,6 +1646,7 @@ export default function Panel() {
     <Box width="100%" minWidth={0}>
     <Stack gap="md">
       <Usage />
+      {state?.answer.machine ? <MachineUsage machine={state.answer.machine} /> : null}
       <Box gap="sm">
         <Row justify="between" gap="sm">
           <Text size="xs" muted weight="semibold">{t('Atividade dos agentes').toLocaleUpperCase(env.locale)}</Text>
@@ -1684,7 +1691,6 @@ export default function Panel() {
       </Box>
       <Notices problem={problem} cleanup={state?.answer.cleanupError} />
       {state?.answer.queue ? <QueueSection queue={state.answer.queue} /> : null}
-      {state?.answer.machine ? <MachineUsage machine={state.answer.machine} /> : null}
       <Sliding>
         {current === null ? (
           problem ? null : <Skeleton shape="block" label={t('Lendo os jobs')} />

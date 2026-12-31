@@ -10,7 +10,7 @@ import { bare, cleanCommand, mayBeHeavy, workOf } from '../command'
 import { keyOf, knownOf, repositoryOf, withRun } from './peaks'
 import { ceilingMb } from './cap'
 import { reportText } from './journal'
-import { decide, growthMb, movedWaitingOrder, orderedTickets, Place, moveWaitingTicket, readQueuePaused, reservationMb, setQueuePaused, type Ticket } from './queue'
+import { decide, dropWaitingTicket, growthMb, movedWaitingOrder, orderedTickets, Place, moveWaitingTicket, readQueuePaused, reservationMb, setQueuePaused, type Ticket } from './queue'
 import { wrapHeavy } from './rewrite'
 import { commandsIn } from '../shell'
 import { adviceFor } from './status'
@@ -73,7 +73,11 @@ test('persisted reordering changes Place admission without changing ticket ident
   const place = new Place({ command: 'own', cwd: '/repo', needMb: 1, alone: false }, dir)
   try {
     assert.equal((await place.tryStart()).decision.go, false)
+    assert.equal(await dropWaitingTicket(place.ticket.pid, place.ticket.order, otherPid, earlier - 1, 'before', dir), false)
     assert.equal(await moveWaitingTicket(place.ticket.pid, place.ticket.order, 'up', dir), true)
+    assert.equal(await dropWaitingTicket(place.ticket.pid, place.ticket.order, otherPid, earlier, 'after', dir), true)
+    assert.equal((await place.tryStart()).decision.go, false)
+    assert.equal(await dropWaitingTicket(place.ticket.pid, place.ticket.order, otherPid, earlier, 'before', dir), true)
     const result = await place.tryStart()
     assert.notEqual(result.decision.go ? 'go' : result.decision.reason, 'ahead')
     assert.equal(place.ticket.order > earlier, true)

@@ -30,7 +30,7 @@ Longrun requires Orca 1.4.274 or later. In **Settings → Plugins**, search the 
 **Longrun** by **frantzjupiter**, or install from GitHub (use `orca-ide` outside an Orca terminal on Linux):
 
 ```sh
-orca plugin install FrantzJupiter/orca-jobs-panel@v0.16.0
+orca plugin install FrantzJupiter/orca-jobs-panel@v0.17.0
 ```
 
 Review the requested access, then open **Jobs** in the right sidebar.
@@ -39,7 +39,8 @@ Review the requested access, then open **Jobs** in the right sidebar.
 
 `jobrun` streams a command into the panel. The queue uses available RAM, CPU load, past measurements
 and a desktop memory reserve to decide when managed work can start. The **Queue** card shows
-what runs, what waits and why. Move waiting entries with the arrow controls or open a job to see
+what runs, what waits and why. Move waiting entries with the labeled buttons, or drag them in
+the dedicated **Fila** sidebar tab. Open a job in **Jobs** to see
 its command, folder, output and stop control. Pause or resume admissions from the queue card. The
 completed section is called **History**, and its refresh control forces a new worker scan. The
 **Resources** section can be collapsed independently.
